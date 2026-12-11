@@ -15,7 +15,12 @@ import {
   RedisSessionCache,
 } from './conversation/index.js';
 import { checkPostgresHealth, createPostgresPool } from './database/postgres.js';
-import { checkRedisHealth, createRedisClient } from './database/redis.js';
+import {
+  checkRedisHealth,
+  closeRedisConnection,
+  createRedisClient,
+  initializeRedisConnection,
+} from './database/redis.js';
 import {
   PostgresMemoryJobStore,
   PostgresMemoryStore,
@@ -39,7 +44,10 @@ const env = parseEnv(process.env);
 const logger = createLogger(env.LOG_LEVEL, env.NODE_ENV);
 
 const pgPool = createPostgresPool(env);
-const redisClient = createRedisClient(env.REDIS_URL);
+const redisClient = createRedisClient(env.REDIS_URL, logger);
+
+// Explicitly initialize Redis on startup with a bounded timeout; failure is non-fatal
+void initializeRedisConnection(redisClient, logger, 3000);
 
 const oauthStore = new PostgresOAuthStore(pgPool);
 // Seed/sync default Alexa OAuth client non-fatally on startup
@@ -134,14 +142,38 @@ server.listen(env.PORT, env.HOST, () => {
   );
 });
 
+const SHUTDOWN_TIMEOUT_MS = 8000;
+let shutdownInProgress = false;
+
 async function shutdown(signal: string): Promise<void> {
+  if (shutdownInProgress) {
+    logger.warn({ signal }, 'Graceful shutdown already in progress; ignoring duplicate signal');
+    return;
+  }
+  shutdownInProgress = true;
   logger.info({ signal }, 'Graceful shutdown initiated');
-  wss.close();
-  server.close(async () => {
-    await Promise.allSettled([pgPool.end(), redisClient.quit()]);
+
+  const forceExitTimer = setTimeout(() => {
+    logger.error({ signal, timeoutMs: SHUTDOWN_TIMEOUT_MS }, 'Graceful shutdown timed out; forcing exit');
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  forceExitTimer.unref();
+
+  try {
+    wss.close();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeIdleConnections?.();
+    });
+    await Promise.allSettled([pgPool.end(), closeRedisConnection(redisClient, logger, 2000)]);
+    clearTimeout(forceExitTimer);
     logger.info('AIES Backend shut down cleanly');
     process.exit(0);
-  });
+  } catch (err) {
+    clearTimeout(forceExitTimer);
+    logger.error({ err, signal }, 'Error during graceful shutdown');
+    process.exit(1);
+  }
 }
 
 process.on('SIGTERM', () => {
