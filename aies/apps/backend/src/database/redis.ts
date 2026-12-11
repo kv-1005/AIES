@@ -1,4 +1,6 @@
 import { Redis } from 'ioredis';
+import type { Logger } from 'pino';
+import { createLogger } from '../config/logger.js';
 
 export interface RedisHealthResult {
   connected: boolean;
@@ -6,7 +8,17 @@ export interface RedisHealthResult {
   error?: string;
 }
 
-export function createRedisClient(redisUrl: string): Redis {
+function sanitizeRedisErrorMessage(message: string): string {
+  return message
+    .replace(/rediss?:\/\/[^\s'"]+/gi, '[REDACTED_REDIS_URL]')
+    .replace(/\/\/[^/\s@'"]+:[^/\s@'"]+@/g, '//[REDACTED_CREDENTIALS]@')
+    .replace(/(password|passwd|pwd|username|user|auth)\s*[:=]\s*[^\s,;'"}\]]+/gi, '$1=[REDACTED]');
+}
+
+export function createRedisClient(redisUrl: string, logger?: Logger): Redis {
+  const log =
+    logger ?? createLogger(process.env.LOG_LEVEL ?? 'info', process.env.NODE_ENV ?? 'development');
+
   const client = new Redis(redisUrl, {
     lazyConnect: true,
     maxRetriesPerRequest: 1,
@@ -15,9 +27,42 @@ export function createRedisClient(redisUrl: string): Redis {
     retryStrategy: (times: number) => Math.min(times * 250, 3000),
   });
 
-  // Prevent unhandled error event crashes when Redis is temporarily unreachable
-  client.on('error', () => {
-    // Handled via health checks and structured operation logs
+  client.on('connect', () => {
+    log.info({ component: 'redis', event: 'connect' }, 'Redis client connecting');
+  });
+
+  client.on('ready', () => {
+    log.info({ component: 'redis', event: 'ready' }, 'Redis client ready');
+  });
+
+  // Prevent unhandled error event crashes while surfacing structured diagnostics without secrets
+  client.on('error', (error: unknown) => {
+    const errorName = error instanceof Error ? error.name : 'Error';
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    log.error(
+      {
+        component: 'redis',
+        event: 'error',
+        errorName,
+        errorMessage: sanitizeRedisErrorMessage(rawMessage),
+      },
+      'Redis client error',
+    );
+  });
+
+  client.on('close', () => {
+    log.warn({ component: 'redis', event: 'close' }, 'Redis connection closed');
+  });
+
+  client.on('reconnecting', (delayMs: unknown) => {
+    log.warn(
+      {
+        component: 'redis',
+        event: 'reconnecting',
+        ...(typeof delayMs === 'number' ? { delayMs } : {}),
+      },
+      'Redis client reconnecting',
+    );
   });
 
   return client;
