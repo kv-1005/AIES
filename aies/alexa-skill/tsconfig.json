@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": ".",
+    "outDir": "dist"
+  },
+  "include": ["index.ts", "handlers/**/*.ts", "intents/**/*.ts", "services/**/*.ts"],
+  "exclude": ["tests/**", "dist/**"]
+}

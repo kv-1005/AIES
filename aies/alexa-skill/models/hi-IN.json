@@ -1,0 +1,96 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "माय एआई",
+      "intents": [
+        {
+          "name": "GeneralQueryIntent",
+          "slots": [{ "name": "query", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "पूछो {query}",
+            "बताओ {query}",
+            "समझाओ {query}",
+            "{query} के बारे में बताओ"
+          ]
+        },
+        {
+          "name": "WeatherIntent",
+          "slots": [
+            { "name": "location", "type": "AMAZON.City" },
+            { "name": "forecastDays", "type": "AMAZON.NUMBER" }
+          ],
+          "samples": [
+            "{location} का मौसम कैसा है",
+            "{location} में मौसम बताओ"
+          ]
+        },
+        {
+          "name": "CurrencyIntent",
+          "slots": [
+            { "name": "amount", "type": "AMAZON.NUMBER" },
+            { "name": "sourceCurrency", "type": "CURRENCY_CODE" },
+            { "name": "targetCurrency", "type": "CURRENCY_CODE" }
+          ],
+          "samples": [
+            "{amount} {sourceCurrency} को {targetCurrency} में बदलो",
+            "{amount} {sourceCurrency} कितने {targetCurrency} होते हैं"
+          ]
+        },
+        {
+          "name": "CryptoIntent",
+          "slots": [
+            { "name": "coin", "type": "CRYPTO_COIN" },
+            { "name": "vsCurrency", "type": "CURRENCY_CODE" }
+          ],
+          "samples": [
+            "{coin} की कीमत क्या है",
+            "{coin} का रेट {vsCurrency} में बताओ"
+          ]
+        },
+        {
+          "name": "ContinueIntent",
+          "slots": [],
+          "samples": ["आगे बताओ", "जारी रखो", "और बताओ"]
+        },
+        {
+          "name": "ChangeResponseModeIntent",
+          "slots": [{ "name": "mode", "type": "RESPONSE_MODE" }],
+          "samples": ["{mode} मोड चालू करो", "{mode} मोड में बदलो"]
+        },
+        { "name": "AMAZON.YesIntent", "samples": [] },
+        { "name": "AMAZON.NoIntent", "samples": [] },
+        { "name": "AMAZON.HelpIntent", "samples": [] },
+        { "name": "AMAZON.StopIntent", "samples": [] },
+        { "name": "AMAZON.CancelIntent", "samples": [] },
+        { "name": "AMAZON.FallbackIntent", "samples": [] }
+      ],
+      "types": [
+        {
+          "name": "RESPONSE_MODE",
+          "values": [
+            { "name": { "value": "normal" } },
+            { "name": { "value": "concise" } },
+            { "name": { "value": "detailed" } },
+            { "name": { "value": "technical" } },
+            { "name": { "value": "voice friendly" } }
+          ]
+        },
+        {
+          "name": "CURRENCY_CODE",
+          "values": [
+            { "name": { "value": "USD" } },
+            { "name": { "value": "INR" } },
+            { "name": { "value": "EUR" } }
+          ]
+        },
+        {
+          "name": "CRYPTO_COIN",
+          "values": [
+            { "name": { "value": "bitcoin" } },
+            { "name": { "value": "ethereum" } }
+          ]
+        }
+      ]
+    }
+  }
+}

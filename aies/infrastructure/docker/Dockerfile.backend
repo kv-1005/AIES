@@ -1,0 +1,42 @@
+# Multi-stage production Dockerfile for AIES Backend (Railway & Local Docker)
+FROM node:22-alpine AS builder
+WORKDIR /app
+
+COPY package.json package-lock.json* tsconfig.base.json ./
+COPY packages/shared-types/package.json ./packages/shared-types/
+COPY packages/shared-utils/package.json ./packages/shared-utils/
+COPY alexa-skill/package.json ./alexa-skill/
+COPY apps/backend/package.json ./apps/backend/
+
+RUN npm install --workspace=@aies/shared-types --workspace=@aies/shared-utils --workspace=@aies/alexa-skill --workspace=@aies/backend
+
+COPY packages ./packages
+COPY alexa-skill ./alexa-skill
+COPY apps/backend ./apps/backend
+COPY infrastructure/database ./infrastructure/database
+
+RUN npm run build --workspace=@aies/shared-types \
+ && npm run build --workspace=@aies/shared-utils \
+ && npm run build --workspace=@aies/alexa-skill \
+ && npm run build --workspace=@aies/backend
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY --from=builder /app/package.json ./package.json
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/shared-types/package.json ./packages/shared-types/package.json
+COPY --from=builder /app/packages/shared-types/dist ./packages/shared-types/dist
+COPY --from=builder /app/packages/shared-utils/package.json ./packages/shared-utils/package.json
+COPY --from=builder /app/packages/shared-utils/dist ./packages/shared-utils/dist
+COPY --from=builder /app/alexa-skill/package.json ./alexa-skill/package.json
+COPY --from=builder /app/alexa-skill/dist ./alexa-skill/dist
+COPY --from=builder /app/apps/backend/package.json ./apps/backend/package.json
+COPY --from=builder /app/apps/backend/dist ./apps/backend/dist
+COPY --from=builder /app/infrastructure/database ./infrastructure/database
+
+USER node
+EXPOSE 3001
+
+CMD ["node", "apps/backend/dist/index.js"]

@@ -1,0 +1,116 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "my ai",
+      "intents": [
+        {
+          "name": "GeneralQueryIntent",
+          "slots": [{ "name": "query", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "ask {query}",
+            "tell me {query}",
+            "what is {query}",
+            "who is {query}",
+            "how {query}",
+            "why {query}",
+            "explain {query}",
+            "search {query}",
+            "check {query}",
+            "about {query}",
+            "answer {query}"
+          ]
+        },
+        {
+          "name": "WeatherIntent",
+          "slots": [
+            { "name": "location", "type": "AMAZON.City" },
+            { "name": "forecastDays", "type": "AMAZON.NUMBER" }
+          ],
+          "samples": [
+            "what is the weather in {location}",
+            "weather in {location}",
+            "check weather for {location}",
+            "give me a {forecastDays} day weather forecast for {location}"
+          ]
+        },
+        {
+          "name": "CurrencyIntent",
+          "slots": [
+            { "name": "amount", "type": "AMAZON.NUMBER" },
+            { "name": "sourceCurrency", "type": "CURRENCY_CODE" },
+            { "name": "targetCurrency", "type": "CURRENCY_CODE" }
+          ],
+          "samples": [
+            "convert {amount} {sourceCurrency} to {targetCurrency}",
+            "how much is {amount} {sourceCurrency} in {targetCurrency}",
+            "exchange rate from {sourceCurrency} to {targetCurrency}"
+          ]
+        },
+        {
+          "name": "CryptoIntent",
+          "slots": [
+            { "name": "coin", "type": "CRYPTO_COIN" },
+            { "name": "vsCurrency", "type": "CURRENCY_CODE" }
+          ],
+          "samples": [
+            "what is the price of {coin}",
+            "what is the price of {coin} in {vsCurrency}",
+            "check {coin} price",
+            "how much is {coin} in {vsCurrency}"
+          ]
+        },
+        {
+          "name": "ContinueIntent",
+          "slots": [],
+          "samples": ["continue", "tell me more", "go on", "next part", "keep going"]
+        },
+        {
+          "name": "ChangeResponseModeIntent",
+          "slots": [{ "name": "mode", "type": "RESPONSE_MODE" }],
+          "samples": [
+            "switch to {mode} mode",
+            "use {mode} mode",
+            "change response mode to {mode}"
+          ]
+        },
+        { "name": "AMAZON.YesIntent", "samples": [] },
+        { "name": "AMAZON.NoIntent", "samples": [] },
+        { "name": "AMAZON.HelpIntent", "samples": [] },
+        { "name": "AMAZON.StopIntent", "samples": [] },
+        { "name": "AMAZON.CancelIntent", "samples": [] },
+        { "name": "AMAZON.FallbackIntent", "samples": [] }
+      ],
+      "types": [
+        {
+          "name": "RESPONSE_MODE",
+          "values": [
+            { "name": { "value": "normal" } },
+            { "name": { "value": "concise" } },
+            { "name": { "value": "detailed" } },
+            { "name": { "value": "technical" } },
+            { "name": { "value": "voice friendly" } }
+          ]
+        },
+        {
+          "name": "CURRENCY_CODE",
+          "values": [
+            { "name": { "value": "USD", "synonyms": ["dollars", "US dollars"] } },
+            { "name": { "value": "INR", "synonyms": ["rupees", "Indian rupees"] } },
+            { "name": { "value": "EUR", "synonyms": ["euros"] } },
+            { "name": { "value": "GBP", "synonyms": ["pounds", "British pounds"] } },
+            { "name": { "value": "JPY", "synonyms": ["yen"] } }
+          ]
+        },
+        {
+          "name": "CRYPTO_COIN",
+          "values": [
+            { "name": { "value": "bitcoin", "synonyms": ["BTC"] } },
+            { "name": { "value": "ethereum", "synonyms": ["ETH"] } },
+            { "name": { "value": "solana", "synonyms": ["SOL"] } },
+            { "name": { "value": "dogecoin", "synonyms": ["DOGE"] } }
+          ]
+        }
+      ]
+    }
+  }
+}

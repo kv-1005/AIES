@@ -1,0 +1,33 @@
+{
+  "name": "aies-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AIES - Alexa Intelligence & Enhancement System powered by Google Gemini",
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "alexa-skill"
+  ],
+  "scripts": {
+    "build:packages": "npm run build --workspace=@aies/shared-types && npm run build --workspace=@aies/shared-utils",
+    "build": "npm run build:packages && npm run build --workspace=@aies/alexa-skill && npm run build --workspace=@aies/backend && npm run build --workspace=@aies/frontend",
+    "typecheck": "npm run build:packages && npm run typecheck --workspaces --if-present",
+    "dev:backend": "npm run dev --workspace=@aies/backend",
+    "dev:frontend": "npm run dev --workspace=@aies/frontend",
+    "db:migrate": "npm run db:migrate --workspace=@aies/backend",
+    "test": "npm run build:packages && npm run test --workspaces --if-present",
+    "test:backend": "npm run test --workspace=@aies/backend",
+    "test:frontend": "npm run test --workspace=@aies/frontend",
+    "test:skill": "npm run test --workspace=@aies/alexa-skill",
+    "test:utils": "npm run test --workspace=@aies/shared-utils",
+    "secrets:generate": "node scripts/generate-secrets.mjs",
+    "verify:tls": "node scripts/verify-tls.mjs",
+    "verify:deployment": "node scripts/verify-deployment.mjs",
+    "verify:db-redis": "node scripts/verify-db-redis.mjs",
+    "clean": "node -e \"const fs=require('fs'); for (const p of ['packages/shared-types/dist','packages/shared-utils/dist','apps/backend/dist','apps/frontend/dist','alexa-skill/dist']) fs.rmSync(p,{recursive:true,force:true});\""
+  }
+}

@@ -1,0 +1,74 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: aies-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aies
+      POSTGRES_PASSWORD: aies_dev_password
+      POSTGRES_DB: aies
+    ports:
+      - "5432:5432"
+    volumes:
+      - aies_pgdata:/var/lib/postgresql/data
+      - ./infrastructure/docker/postgres-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aies -d aies"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: aies-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - aies_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.backend
+    container_name: aies-backend
+    restart: unless-stopped
+    profiles: ["full"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://aies:aies_dev_password@postgres:5432/aies
+      REDIS_URL: redis://redis:6379
+      PORT: 3001
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:3001
+        VITE_WS_URL: ws://localhost:3001/ws
+    container_name: aies-frontend
+    restart: unless-stopped
+    profiles: ["full"]
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  aies_pgdata:
+  aies_redisdata:
