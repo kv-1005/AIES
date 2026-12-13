@@ -78,6 +78,29 @@ export interface OAuthServerConfig {
   now?: () => number;
 }
 
+export type AlexaAuthFailureReason =
+  | 'access_token_missing'
+  | 'access_token_invalid'
+  | 'access_token_expired'
+  | 'access_token_revoked'
+  | 'account_link_not_found';
+
+export interface AlexaAuthResolutionResult {
+  ok: boolean;
+  identity?: ResolvedAlexaIdentity;
+  reason?: AlexaAuthFailureReason;
+  diagnostics?: {
+    hasAccessToken: boolean;
+    hasAlexaUserId: boolean;
+    clientId?: string;
+    userId?: string;
+    tokenFamilyId?: string;
+    revocationReason?: string | null;
+    expiredSecondsAgo?: number;
+    wasRotated?: boolean;
+  };
+}
+
 export interface ResolvedAlexaIdentity {
   userId: string;
   role: UserRole;
@@ -437,37 +460,116 @@ export class OAuthService {
   }
 
   /**
-   * Validates an Alexa request's OAuth accessToken and securely binds/verifies the
-   * Alexa userId against the authenticated AIES user. Never trusts an unverified Alexa userId.
+   * Validates an Alexa request's OAuth accessToken with structured failure reasons
+   * for safe operational diagnostics (never exposes raw tokens or secrets).
    */
-  public async resolveAlexaIdentity(params: {
+  public async resolveAlexaIdentityDetailed(params: {
     accessToken?: string;
     alexaUserId?: string;
     locale?: string;
-  }): Promise<ResolvedAlexaIdentity | null> {
-    if (!params.accessToken || !params.alexaUserId) {
-      return null;
+  }): Promise<AlexaAuthResolutionResult> {
+    const token = params.accessToken?.trim() ?? '';
+    const alexaUserId = params.alexaUserId?.trim() ?? '';
+
+    if (!token) {
+      return {
+        ok: false,
+        reason: 'access_token_missing',
+        diagnostics: { hasAccessToken: false, hasAlexaUserId: Boolean(alexaUserId) },
+      };
     }
 
-    const tokenRecord = await this.oauthStore.findTokenByAccessHash(
-      sha256Hex(params.accessToken),
-    );
-    if (
-      !tokenRecord ||
-      tokenRecord.revokedAt !== null ||
-      tokenRecord.rotatedAt !== null ||
-      Date.parse(tokenRecord.accessExpiresAt) <= this.now()
-    ) {
-      return null;
+    if (!alexaUserId) {
+      return {
+        ok: false,
+        reason: 'account_link_not_found',
+        diagnostics: { hasAccessToken: true, hasAlexaUserId: false },
+      };
     }
 
+    const tokenRecord = await this.oauthStore.findTokenByAccessHash(sha256Hex(token));
+    if (!tokenRecord) {
+      return {
+        ok: false,
+        reason: 'access_token_invalid',
+        diagnostics: { hasAccessToken: true, hasAlexaUserId: true },
+      };
+    }
+
+    if (tokenRecord.revokedAt !== null) {
+      return {
+        ok: false,
+        reason: 'access_token_revoked',
+        diagnostics: {
+          hasAccessToken: true,
+          hasAlexaUserId: true,
+          clientId: tokenRecord.clientId,
+          userId: tokenRecord.userId,
+          tokenFamilyId: tokenRecord.tokenFamilyId,
+          revocationReason: tokenRecord.revocationReason,
+          wasRotated: tokenRecord.rotatedAt !== null,
+        },
+      };
+    }
+
+    const expiresAtMs = Date.parse(tokenRecord.accessExpiresAt);
+    const nowMs = this.now();
+    if (expiresAtMs <= nowMs) {
+      return {
+        ok: false,
+        reason: 'access_token_expired',
+        diagnostics: {
+          hasAccessToken: true,
+          hasAlexaUserId: true,
+          clientId: tokenRecord.clientId,
+          userId: tokenRecord.userId,
+          tokenFamilyId: tokenRecord.tokenFamilyId,
+          expiredSecondsAgo: Math.max(0, Math.round((nowMs - expiresAtMs) / 1000)),
+          wasRotated: tokenRecord.rotatedAt !== null,
+        },
+      };
+    }
+
+    // Note: Do NOT reject an unexpired, unrevoked access token solely because its paired
+    // refresh token was rotated (Amazon Alexa proactively refreshes tokens ahead of expiry
+    // and edge servers may briefly present the prior access token). Explicit revocations and
+    // refresh-token reuse detection always set revokedAt across the entire token family.
     const user = await this.authStore.findUserById(tokenRecord.userId);
     if (!user || !user.isActive) {
-      return null;
+      return {
+        ok: false,
+        reason: 'account_link_not_found',
+        diagnostics: {
+          hasAccessToken: true,
+          hasAlexaUserId: true,
+          clientId: tokenRecord.clientId,
+          userId: tokenRecord.userId,
+          tokenFamilyId: tokenRecord.tokenFamilyId,
+        },
+      };
     }
 
-    // Check existing Alexa link to prevent cross-account hijacking
-    const existingLink = await this.oauthStore.getAlexaLinkByAlexaUserId(params.alexaUserId);
+    // Check existing Alexa link to prevent cross-account hijacking and respect explicit revocations
+    const existingLink = await this.oauthStore.getAlexaLinkByAlexaUserId(alexaUserId);
+    if (
+      existingLink &&
+      existingLink.status === 'revoked' &&
+      existingLink.oauthTokenFamilyId === tokenRecord.tokenFamilyId
+    ) {
+      return {
+        ok: false,
+        reason: 'access_token_revoked',
+        diagnostics: {
+          hasAccessToken: true,
+          hasAlexaUserId: true,
+          clientId: tokenRecord.clientId,
+          userId: user.id,
+          tokenFamilyId: tokenRecord.tokenFamilyId,
+          revocationReason: 'alexa_link_revoked',
+        },
+      };
+    }
+
     if (
       existingLink &&
       existingLink.status === 'linked' &&
@@ -482,18 +584,34 @@ export class OAuthService {
 
     const link = await this.oauthStore.upsertAlexaLink({
       userId: user.id,
-      alexaUserId: params.alexaUserId,
+      alexaUserId,
       tokenFamilyId: tokenRecord.tokenFamilyId,
       locale: params.locale,
     });
 
     return {
-      userId: user.id,
-      role: user.role,
-      scopes: tokenRecord.scopes,
-      tokenFamilyId: tokenRecord.tokenFamilyId,
-      link,
+      ok: true,
+      identity: {
+        userId: user.id,
+        role: user.role,
+        scopes: tokenRecord.scopes,
+        tokenFamilyId: tokenRecord.tokenFamilyId,
+        link,
+      },
     };
+  }
+
+  /**
+   * Validates an Alexa request's OAuth accessToken and securely binds/verifies the
+   * Alexa userId against the authenticated AIES user. Never trusts an unverified Alexa userId.
+   */
+  public async resolveAlexaIdentity(params: {
+    accessToken?: string;
+    alexaUserId?: string;
+    locale?: string;
+  }): Promise<ResolvedAlexaIdentity | null> {
+    const result = await this.resolveAlexaIdentityDetailed(params);
+    return result.ok && result.identity ? result.identity : null;
   }
 
   public async unlinkUserAlexaAccounts(userId: string): Promise<void> {

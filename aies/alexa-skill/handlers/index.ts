@@ -91,9 +91,13 @@ function getAccessTokenAndAlexaUser(handlerInput: Ask.HandlerInput): {
   alexaUserId?: string;
 } {
   const env = handlerInput.requestEnvelope;
+  const ctxToken = env.context?.System?.user?.accessToken?.trim();
+  const sessToken = env.session?.user?.accessToken?.trim();
+  const ctxUser = env.context?.System?.user?.userId?.trim();
+  const sessUser = env.session?.user?.userId?.trim();
   return {
-    accessToken: env.context?.System?.user?.accessToken ?? env.session?.user?.accessToken,
-    alexaUserId: env.context?.System?.user?.userId ?? env.session?.user?.userId,
+    accessToken: ctxToken || sessToken || undefined,
+    alexaUserId: ctxUser || sessUser || undefined,
   };
 }
 

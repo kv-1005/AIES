@@ -17,21 +17,28 @@ export function createAlexaBackendBridge(deps: {
   return {
     async resolveLinkedUser(params) {
       const startMs = performance.now();
-      const resolved = await deps.oauthService.resolveAlexaIdentity({
+      const result = await deps.oauthService.resolveAlexaIdentityDetailed({
         accessToken: params.accessToken,
         alexaUserId: params.alexaUserId,
         locale: params.locale,
       });
       const authLatencyMs = Math.max(1, Math.round(performance.now() - startMs));
 
-      if (!resolved) {
-        deps.logger?.info(
-          { event: 'alexa_auth_unlinked', locale: params.locale, authLatencyMs },
+      if (!result.ok || !result.identity) {
+        deps.logger?.warn(
+          {
+            event: 'alexa_auth_unlinked',
+            reason: result.reason ?? 'access_token_invalid',
+            ...result.diagnostics,
+            locale: params.locale,
+            authLatencyMs,
+          },
           'Alexa request arrived without a valid linked OAuth token',
         );
         return null;
       }
 
+      const resolved = result.identity;
       deps.logger?.debug(
         {
           event: 'alexa_auth_resolved',

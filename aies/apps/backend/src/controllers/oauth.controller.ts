@@ -204,13 +204,14 @@ export class OAuthController {
   public postToken = async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Pragma', 'no-cache');
+    const startMs = performance.now();
+    const body = (req.body ?? {}) as Record<string, string | undefined>;
+    const grantType = body.grant_type ?? '';
+    const { clientId, clientSecret } = extractClientCredentials(req);
 
     try {
-      const body = (req.body ?? {}) as Record<string, string | undefined>;
-      const { clientId, clientSecret } = extractClientCredentials(req);
-
       const tokenResponse = await this.oauthService.exchangeToken({
-        grantType: body.grant_type ?? '',
+        grantType,
         clientId,
         clientSecret,
         code: body.code,
@@ -219,9 +220,31 @@ export class OAuthController {
         refreshToken: body.refresh_token,
       });
 
+      this.logger?.info(
+        {
+          event: 'oauth_token_issued',
+          grantType,
+          clientId: clientId || 'missing',
+          expiresIn: tokenResponse.expires_in,
+          durationMs: Math.max(1, Math.round(performance.now() - startMs)),
+        },
+        'OAuth token exchange succeeded',
+      );
       res.status(200).json(tokenResponse);
     } catch (err) {
+      const durationMs = Math.max(1, Math.round(performance.now() - startMs));
       if (err instanceof OAuthProtocolError) {
+        this.logger?.warn(
+          {
+            event: 'oauth_token_rejected',
+            grantType,
+            clientId: clientId || 'missing',
+            oauthError: err.oauthError,
+            statusCode: err.statusCode,
+            durationMs,
+          },
+          'OAuth token exchange rejected',
+        );
         res.status(err.statusCode).json(err.toResponse());
         return;
       }

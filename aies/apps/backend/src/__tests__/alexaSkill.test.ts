@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
+import type { Logger } from 'pino';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import type { GeminiGenerationParams, GeminiRawResult, IGeminiClient } from '../ai/index.js';
 import { createApp } from '../app.js';
+import { InMemoryAuthStore } from '../auth/authStore.js';
 import { parseEnv } from '../config/env.js';
 import { createLogger } from '../config/logger.js';
 import { computePkceS256Challenge } from '../oauth/oauthService.js';
@@ -425,5 +427,195 @@ describe('Phase 7 – Alexa Custom Skill Endpoint (/api/v1/alexa/request) & Secu
       );
     expect(afterUnlink.status).toBe(200);
     expect(afterUnlink.body.response.card.type).toBe('LinkAccount');
+  });
+
+  it('logs exact safe failure reasons (missing/invalid/expired/revoked/link_not_found) without leaking tokens and preserves access-token grace during refresh rotation', async () => {
+    let clockMs = Date.UTC(2026, 11, 13, 8, 0, 0);
+    const now = () => clockMs;
+
+    const warnLogs: Array<Record<string, unknown>> = [];
+    const spyLogger = {
+      info: vi.fn(),
+      debug: vi.fn(),
+      error: vi.fn(),
+      warn: vi.fn((obj: Record<string, unknown>) => {
+        warnLogs.push(obj);
+      }),
+    } as unknown as Logger;
+
+    const authStore = new InMemoryAuthStore(now);
+    const env = parseEnv({
+      NODE_ENV: 'test',
+      PORT: '3001',
+      JWT_ACCESS_SECRET: 'a'.repeat(32),
+      JWT_REFRESH_SECRET: 'b'.repeat(32),
+      APP_ENCRYPTION_KEY: '0123456789abcdef'.repeat(4),
+      DATABASE_URL: 'postgresql://aies:password@localhost:5432/aies',
+      REDIS_URL: 'redis://localhost:6379',
+      ALEXA_SKILL_ID: SKILL_ID,
+      ALEXA_VERIFY_SIGNATURE: 'false',
+      OAUTH_ALEXA_CLIENT_ID: CLIENT_ID,
+      OAUTH_ALEXA_CLIENT_SECRET: CLIENT_SECRET,
+      OAUTH_ALLOWED_REDIRECT_URIS: REDIRECT_URI,
+      OAUTH_ACCESS_TOKEN_TTL_SECONDS: '3600',
+      GEMINI_API_KEY: 'test-key',
+    });
+
+    const app = createApp({
+      env,
+      logger: spyLogger,
+      healthDeps: {
+        checkPostgres: async () => ({ connected: true, pgvectorEnabled: true, latencyMs: 1 }),
+        checkRedis: async () => ({ connected: true, latencyMs: 1 }),
+      },
+      authDeps: { authStore, now },
+      alexaDeps: {
+        verifySignature: false,
+        verifyTimestamp: false,
+        enableProgressiveResponses: false,
+      },
+    });
+
+    // Register & link user via full OAuth PKCE S256 flow
+    const reg = await request(app).post('/api/v1/auth/register').send({
+      email: 'diag@example.com',
+      password: 'DiagPassword123',
+      displayName: 'Diag User',
+    });
+    const userId = reg.body.data.user.id as string;
+
+    const verifier = crypto.randomBytes(40).toString('base64url');
+    const challenge = computePkceS256Challenge(verifier);
+    const page = await request(app).get('/oauth/authorize').query({
+      client_id: CLIENT_ID,
+      redirect_uri: REDIRECT_URI,
+      response_type: 'code',
+      state: 'diag-state-1',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+    });
+    const csrf = /name="csrf_token"\s+value="([^"]+)"/.exec(page.text)?.[1] ?? '';
+    const approved = await request(app)
+      .post('/oauth/authorize')
+      .set('Cookie', page.headers['set-cookie'] as string[])
+      .type('form')
+      .send({
+        csrf_token: csrf,
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        state: 'diag-state-1',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        email: 'diag@example.com',
+        password: 'DiagPassword123',
+        decision: 'approve',
+      });
+    const code = new URL(approved.headers.location as string).searchParams.get('code')!;
+    const basic = `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`;
+    const tok1 = await request(app)
+      .post('/oauth/token')
+      .set('Authorization', basic)
+      .type('form')
+      .send({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: REDIRECT_URI,
+        code_verifier: verifier,
+      });
+    expect(tok1.status).toBe(200);
+    const accessToken1 = tok1.body.access_token as string;
+    const refreshToken1 = tok1.body.refresh_token as string;
+
+    const invokeLaunch = (token?: string, alexaUserId = 'amzn1.ask.account.DIAG') =>
+      request(app)
+        .post('/api/v1/alexa/request')
+        .set('Content-Type', 'application/json')
+        .send(
+          JSON.stringify(
+            buildAlexaEnvelope({
+              requestType: 'LaunchRequest',
+              accessToken: token,
+              alexaUserId,
+            }),
+          ),
+        );
+
+    // 1. access_token_missing
+    const rMissing = await invokeLaunch(undefined);
+    expect(rMissing.body.response.card.type).toBe('LinkAccount');
+    expect(warnLogs.some((l) => l.event === 'alexa_auth_unlinked' && l.reason === 'access_token_missing')).toBe(true);
+
+    // 2. access_token_invalid (unknown token)
+    const bogusToken = 'aies_oat_UNKNOWN_SECRET_VALUE_999';
+    const rInvalid = await invokeLaunch(bogusToken);
+    expect(rInvalid.body.response.card.type).toBe('LinkAccount');
+    expect(warnLogs.some((l) => l.event === 'alexa_auth_unlinked' && l.reason === 'access_token_invalid')).toBe(true);
+
+    // 3. Proactive refresh rotation at +55 min: BOTH new token AND still-unexpired prior token work!
+    clockMs += 55 * 60 * 1000;
+    const tok2 = await request(app)
+      .post('/oauth/token')
+      .set('Authorization', basic)
+      .type('form')
+      .send({ grant_type: 'refresh_token', refresh_token: refreshToken1 });
+    expect(tok2.status).toBe(200);
+    const accessToken2 = tok2.body.access_token as string;
+
+    const rGracePrior = await invokeLaunch(accessToken1);
+    expect(rGracePrior.status).toBe(200);
+    expect(rGracePrior.body.response.card).toBeUndefined();
+    expect(rGracePrior.body.response.shouldEndSession).toBe(false);
+
+    const rNewToken = await invokeLaunch(accessToken2);
+    expect(rNewToken.status).toBe(200);
+    expect(rNewToken.body.response.card).toBeUndefined();
+
+    // 4. Empty string in context.System.user.accessToken falls back to session.user.accessToken
+    const envWithEmptyCtx = buildAlexaEnvelope({
+      requestType: 'LaunchRequest',
+      accessToken: accessToken2,
+      alexaUserId: 'amzn1.ask.account.DIAG',
+    });
+    envWithEmptyCtx.context.System.user.accessToken = '';
+    const rEmptyFallback = await request(app)
+      .post('/api/v1/alexa/request')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify(envWithEmptyCtx));
+    expect(rEmptyFallback.status).toBe(200);
+    expect(rEmptyFallback.body.response.card).toBeUndefined();
+
+    // 5. access_token_expired (advance +10 min so accessToken1 is now 65 min old > 60 min TTL)
+    clockMs += 10 * 60 * 1000;
+    const rExpired = await invokeLaunch(accessToken1);
+    expect(rExpired.body.response.card.type).toBe('LinkAccount');
+    expect(warnLogs.some((l) => l.event === 'alexa_auth_unlinked' && l.reason === 'access_token_expired')).toBe(true);
+
+    // 6. account_link_not_found (inactive user account)
+    await authStore.setUserActive(userId, false);
+    const rInactive = await invokeLaunch(accessToken2);
+    expect(rInactive.body.response.card.type).toBe('LinkAccount');
+    expect(warnLogs.some((l) => l.event === 'alexa_auth_unlinked' && l.reason === 'account_link_not_found')).toBe(true);
+    await authStore.setUserActive(userId, true);
+
+    // 7. Refresh-token reuse detection STILL revokes entire token family -> access_token_revoked!
+    const reuseAttempt = await request(app)
+      .post('/oauth/token')
+      .set('Authorization', basic)
+      .type('form')
+      .send({ grant_type: 'refresh_token', refresh_token: refreshToken1 });
+    expect(reuseAttempt.status).toBe(400);
+    expect(reuseAttempt.body.error).toBe('invalid_grant');
+
+    const rRevoked = await invokeLaunch(accessToken2);
+    expect(rRevoked.body.response.card.type).toBe('LinkAccount');
+    expect(warnLogs.some((l) => l.event === 'alexa_auth_unlinked' && l.reason === 'access_token_revoked')).toBe(true);
+
+    // 8. Verify NO raw access/refresh token ever appeared in any diagnostic log!
+    const allLogs = JSON.stringify(warnLogs);
+    expect(allLogs).not.toContain(accessToken1);
+    expect(allLogs).not.toContain(accessToken2);
+    expect(allLogs).not.toContain(refreshToken1);
+    expect(allLogs).not.toContain(bogusToken);
   });
 });
