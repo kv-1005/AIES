@@ -76,18 +76,23 @@ export class ModelRouter {
       };
     }
 
-    // Voice requests prioritize fast turnaround to respect Alexa's 8-second deadline
+    // Voice requests use the low-latency fastModel (gemini-3.5-flash-lite) as primary
+    // to stay comfortably inside Alexa's 6000ms budget (~1.4s vs >3.8s on gemini-3.8-flash),
+    // while retaining defaultModel as fallback for full resilience.
     if (input.channel === 'alexa' || input.channel === 'voice_lab') {
-      const primary =
-        input.mode === 'quick' ? this.config.fastModel : this.config.defaultModel;
+      const primary = this.config.fastModel;
       const fallback =
-        primary === this.config.fallbackModel ? null : this.config.fallbackModel;
+        this.config.defaultModel !== primary
+          ? this.config.defaultModel
+          : this.config.fallbackModel !== primary
+            ? this.config.fallbackModel
+            : null;
 
       return {
         primaryModel: primary,
         fallbackModel: fallback,
         downgradedByUsageLimit: false,
-        reason: input.mode === 'quick' ? 'voice_quick_fast_model' : 'voice_default_low_latency_model',
+        reason: input.mode === 'quick' ? 'voice_quick_fast_model' : 'voice_primary_low_latency_model',
       };
     }
 

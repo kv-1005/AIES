@@ -150,7 +150,7 @@ describe('Phase 3 – Gemini Intelligence Engine', () => {
 
     expect(voiceRes.status).toBe('success');
     expect(voiceRes.fallbackUsed).toBe(false);
-    expect(voiceRes.modelId).toBe('gemini-3.8-flash');
+    expect(voiceRes.modelId).toBe('gemini-3.5-flash-lite');
     expect(voiceRes.spokenText).toBe('Gravity keeps planets in orbit around the Sun.');
     expect(voiceRes.ssml).toBe('<speak>Gravity keeps planets in orbit around the Sun.</speak>');
     expect(voiceRes.ssmlValid).toBe(true);
@@ -174,7 +174,7 @@ describe('Phase 3 – Gemini Intelligence Engine', () => {
 
   it('2. falls back to the secondary model when the primary model fails', async () => {
     const generateContent = vi.fn(async (params: GeminiGenerationParams): Promise<GeminiRawResult> => {
-      if (params.model === 'gemini-3.8-flash') {
+      if (params.model === 'gemini-3.5-flash-lite') {
         throw new GeminiClientError('Service temporarily overloaded (503)', { statusCode: 503 });
       }
       return {
@@ -196,8 +196,8 @@ describe('Phase 3 – Gemini Intelligence Engine', () => {
     expect(res.status).toBe('fallback_success');
     expect(res.fallbackUsed).toBe(true);
     expect(res.fallbackReason).toBe('model_unavailable');
-    expect(res.primaryModelId).toBe('gemini-3.8-flash');
-    expect(res.modelId).toBe('gemini-3.5-flash-lite');
+    expect(res.primaryModelId).toBe('gemini-3.5-flash-lite');
+    expect(res.modelId).toBe('gemini-3.8-flash');
     expect(res.text).toBe('Answered cleanly by fallback model.');
     expect(generateContent).toHaveBeenCalledTimes(2);
   });
@@ -491,13 +491,13 @@ describe('Phase 3 – Gemini Intelligence Engine', () => {
     expect(defaultLogger).toBeDefined();
   });
 
-  it('11. does not retry failed primary model twice when FunctionCallingOrchestrator times out, and preserves Alexa fallback budget', async () => {
-    const calledModels: Array<{ model: string; timeoutMs: number }> = [];
+  it('11. does not retry failed primary model twice when FunctionCallingOrchestrator times out, preserves query/history on fallback, and respects Alexa 6000ms budget', async () => {
+    const calledParams: GeminiGenerationParams[] = [];
     const client: IGeminiClient = {
       isConfigured: () => true,
       generateContent: vi.fn(async (params: GeminiGenerationParams): Promise<GeminiRawResult> => {
-        calledModels.push({ model: params.model, timeoutMs: params.timeoutMs });
-        if (params.model === 'gemini-3.8-flash') {
+        calledParams.push(params);
+        if (params.model === 'gemini-3.5-flash-lite') {
           throw new GeminiClientError(`Gemini request timed out after ${params.timeoutMs}ms`, {
             statusCode: 504,
             errorCode: 'TIMEOUT',
@@ -508,7 +508,7 @@ describe('Phase 3 – Gemini Intelligence Engine', () => {
           text: 'Alexander Graham Bell invented the telephone in 1876.',
           model: params.model,
           durationMs: 120,
-          usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 12, totalTokenCount: 52 },
+          usageMetadata: { promptTokenCount: 180, candidatesTokenCount: 50, totalTokenCount: 230 },
         };
       }),
     };
@@ -560,6 +560,11 @@ describe('Phase 3 – Gemini Intelligence Engine', () => {
       logger,
     });
 
+    const history = [
+      { role: 'user' as const, content: 'Tell me about Alexander Graham Bell' },
+      { role: 'assistant' as const, content: 'He was a Scottish-born inventor and scientist.' },
+    ];
+
     // Simulate 1500ms pre-AI overhead (deadlineOverrideMs = 4500ms out of 6000ms Alexa ceiling)
     const testUserId = '11111111-1111-4111-8111-111111111111';
     const res1 = await service.generate(
@@ -568,21 +573,31 @@ describe('Phase 3 – Gemini Intelligence Engine', () => {
         channel: 'alexa',
         userId: testUserId,
       }),
-      { enableTools: true, deadlineOverrideMs: 4500 },
+      {
+        enableTools: true,
+        deadlineOverrideMs: 4500,
+        history,
+        relevantMemoriesBlock: '- User prefers concise explanations',
+      },
     );
 
-    // Primary model must be called ONCE (never retried twice), with fallback reserve preserved!
-    expect(calledModels.map((c) => c.model)).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
-    expect(calledModels[0]?.timeoutMs).toBeLessThanOrEqual(2900);
-    expect(calledModels[1]?.timeoutMs).toBeGreaterThanOrEqual(1500);
+    // Primary model (gemini-3.5-flash-lite for voice) must be called ONCE (never retried twice),
+    // and fallback (gemini-3.8-flash) must receive the exact original query + full history + context!
+    expect(calledParams.map((c) => c.model)).toEqual(['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+    expect(calledParams[0]?.timeoutMs).toBeLessThanOrEqual(2900);
+    expect(calledParams[1]?.timeoutMs).toBeGreaterThanOrEqual(1500);
+    expect(calledParams[1]?.prompt).toBe('What is the latest news on quantum computing?');
+    expect(calledParams[1]?.history).toEqual(history);
+    expect(calledParams[1]?.systemInstruction).toContain('User prefers concise explanations');
     expect(res1.status).toBe('fallback_success');
-    expect(res1.modelId).toBe('gemini-3.5-flash-lite');
+    expect(res1.modelId).toBe('gemini-3.8-flash');
     expect(res1.text).toContain('Alexander Graham Bell');
-    expect(res1.usage.totalTokens).toBe(52);
+    expect(res1.usage.totalTokens).toBe(230);
+    expect(res1.durationMs).toBeLessThan(6000);
     expect(lines.join('\n')).toContain('gemini_function_calling_failed');
 
     // Second request while primary circuit breaker is OPEN skips primary completely (0 primary calls!)
-    calledModels.length = 0;
+    calledParams.length = 0;
     const res2 = await service.generate(
       aiGenerateRequestSchema.parse({
         prompt: 'Who invented the telephone?',
@@ -592,7 +607,7 @@ describe('Phase 3 – Gemini Intelligence Engine', () => {
       { enableTools: true, deadlineOverrideMs: 5500 },
     );
 
-    expect(calledModels.map((c) => c.model)).toEqual(['gemini-3.5-flash-lite']);
+    expect(calledParams.map((c) => c.model)).toEqual(['gemini-3.8-flash']);
     expect(res2.status).toBe('fallback_success');
     expect(res2.fallbackReason).toBe('circuit_open');
   });

@@ -618,4 +618,94 @@ describe('Phase 7 – Alexa Custom Skill Endpoint (/api/v1/alexa/request) & Secu
     expect(allLogs).not.toContain(refreshToken1);
     expect(allLogs).not.toContain(bogusToken);
   });
+
+  it('preserves SearchQuery slot text, routes voice primary to fastModel (gemini-3.5-flash-lite), and maps short Alexa queries to GENERAL_QUESTION instead of UNKNOWN', async () => {
+    const capturedPrompts: Array<{ model: string; prompt: string; timeoutMs: number }> = [];
+    const infoLogs: Array<Record<string, unknown>> = [];
+    const spyLogger = {
+      info: vi.fn((obj: Record<string, unknown>) => {
+        infoLogs.push(obj);
+      }),
+      debug: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    } as unknown as Logger;
+
+    const fakeGemini: IGeminiClient = {
+      isConfigured: () => true,
+      generateContent: vi.fn(async (params: GeminiGenerationParams): Promise<GeminiRawResult> => {
+        capturedPrompts.push({
+          model: params.model,
+          prompt: params.prompt,
+          timeoutMs: params.timeoutMs,
+        });
+        return {
+          text: 'Photosynthesis converts sunlight, water, and carbon dioxide into glucose and oxygen.',
+          model: params.model,
+          durationMs: 42,
+          usageMetadata: { promptTokenCount: 95, candidatesTokenCount: 25, totalTokenCount: 120 },
+        };
+      }),
+    };
+
+    const env = parseEnv({
+      NODE_ENV: 'test',
+      PORT: '3001',
+      JWT_ACCESS_SECRET: 'a'.repeat(32),
+      JWT_REFRESH_SECRET: 'b'.repeat(32),
+      APP_ENCRYPTION_KEY: '0123456789abcdef'.repeat(4),
+      DATABASE_URL: 'postgresql://aies:password@localhost:5432/aies',
+      REDIS_URL: 'redis://localhost:6379',
+      ALEXA_SKILL_ID: SKILL_ID,
+      ALEXA_VERIFY_SIGNATURE: 'false',
+      OAUTH_ALEXA_CLIENT_ID: CLIENT_ID,
+      OAUTH_ALEXA_CLIENT_SECRET: CLIENT_SECRET,
+      OAUTH_ALLOWED_REDIRECT_URIS: REDIRECT_URI,
+      GEMINI_API_KEY: 'test-key',
+    });
+
+    const app = createApp({
+      env,
+      logger: spyLogger,
+      healthDeps: {
+        checkPostgres: async () => ({ connected: true, pgvectorEnabled: true, latencyMs: 1 }),
+        checkRedis: async () => ({ connected: true, latencyMs: 1 }),
+      },
+      aiDeps: { geminiClient: fakeGemini },
+      alexaDeps: {
+        verifySignature: false,
+        verifyTimestamp: false,
+        enableProgressiveResponses: false,
+      },
+    });
+
+    const user = await registerAndLinkUser(app, 'voice-intent@example.com');
+
+    // Carrier-stripped 1-word SearchQuery ("What is photosynthesis?" -> slot query: "photosynthesis")
+    const res = await request(app)
+      .post('/api/v1/alexa/request')
+      .set('Content-Type', 'application/json')
+      .send(
+        JSON.stringify(
+          buildAlexaEnvelope({
+            requestType: 'IntentRequest',
+            intentName: 'GeneralQueryIntent',
+            slots: { query: { name: 'query', value: 'photosynthesis' } },
+            accessToken: user.oauthAccessToken,
+          }),
+        ),
+      );
+
+    expect(res.status).toBe(200);
+    expect(capturedPrompts).toHaveLength(1);
+    expect(capturedPrompts[0]?.prompt).toBe('photosynthesis');
+    expect(capturedPrompts[0]?.model).toBe('gemini-3.5-flash-lite');
+    expect(capturedPrompts[0]?.timeoutMs).toBeLessThanOrEqual(6000);
+
+    const turnLog = infoLogs.find((l) => l.event === 'alexa_turn_completed');
+    expect(turnLog).toBeDefined();
+    expect(turnLog?.intent).toBe('GENERAL_QUESTION');
+    expect(turnLog?.selectedModel).toBe('gemini-3.5-flash-lite');
+    expect(turnLog?.responseStatus).toBe('success');
+  });
 });

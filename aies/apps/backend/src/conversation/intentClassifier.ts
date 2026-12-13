@@ -1,9 +1,10 @@
-import type { ConversationIntent } from '@aies/shared-types';
+import type { AiChannel, ConversationIntent } from '@aies/shared-types';
 
 export interface IntentClassificationInput {
   message: string;
   hasHistory: boolean;
   hasResolvedReference: boolean;
+  channel?: AiChannel;
 }
 
 const GREETING_PATTERN =
@@ -73,6 +74,14 @@ export class IntentClassifier {
     }
 
     if (text.includes('?') || text.split(/\s+/).length >= 3) {
+      return 'GENERAL_QUESTION';
+    }
+
+    // Alexa's AMAZON.SearchQuery strips carrier phrases ("what is", "who is", "explain"),
+    // frequently leaving a 1-2 word topic without "?". Classify meaningful voice queries
+    // as GENERAL_QUESTION rather than UNKNOWN.
+    const isVoice = input.channel === 'alexa' || input.channel === 'voice_lab';
+    if (isVoice && /[a-z0-9\u0900-\u097F\u0B80-\u0BFF]/i.test(text)) {
       return 'GENERAL_QUESTION';
     }
 

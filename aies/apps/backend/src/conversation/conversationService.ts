@@ -264,6 +264,7 @@ export class ConversationService {
         message: input.message,
         hasHistory: recentMessages.length > 0,
         hasResolvedReference: referenceRes.hasReference,
+        channel: input.channel,
       });
 
       const context = this.deps.contextBuilder.build({
