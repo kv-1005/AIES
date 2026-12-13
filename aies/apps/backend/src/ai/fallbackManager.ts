@@ -139,11 +139,19 @@ export class FallbackManager {
 
     const remainingBudget = () => Math.max(0, Math.floor(input.deadlineMs - (performance.now() - startMs)));
 
-    // 1. Primary attempt (if circuit allows)
+    // 1. Primary attempt (skip if already attempted upstream or if circuit breaker is OPEN)
     const primaryBreaker = this.deps.circuitBreakers.get(input.primaryModel);
     let primaryErrorCategory: AiErrorCategory | undefined;
 
-    if (!primaryBreaker.canExecute()) {
+    if (input.priorPrimaryFailure) {
+      primaryErrorCategory = input.priorPrimaryFailure.errorCategory;
+      attempts.push({
+        modelId: input.primaryModel,
+        durationMs: input.priorPrimaryFailure.durationMs,
+        success: false,
+        errorCategory: input.priorPrimaryFailure.errorCategory,
+      });
+    } else if (!primaryBreaker.canExecute()) {
       primaryErrorCategory = 'circuit_open';
       attempts.push({
         modelId: input.primaryModel,
@@ -215,6 +223,9 @@ export class FallbackManager {
               model: input.primaryModel,
               channel: input.channel,
               errorCategory: primaryErrorCategory,
+              statusCode: err instanceof GeminiClientError ? err.statusCode : undefined,
+              timeoutBudgetMs: effectiveTimeout,
+              remainingBudgetMs: remainingBudget(),
               durationMs: attemptDuration,
             },
             'Primary Gemini request failed',

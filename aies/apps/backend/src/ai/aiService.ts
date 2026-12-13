@@ -12,7 +12,13 @@ import type { Logger } from 'pino';
 import type { FunctionCallingOrchestrator } from '../tools/functionCallingOrchestrator.js';
 import type { CircuitBreakerRegistry } from './circuitBreaker.js';
 import type { CostCalculator } from './costCalculator.js';
-import { buildGracefulFallbackMessage, type FallbackManager } from './fallbackManager.js';
+import {
+  buildGracefulFallbackMessage,
+  classifyGeminiError,
+  shouldTripCircuitBreaker,
+  type FallbackManager,
+} from './fallbackManager.js';
+import { GeminiClientError } from './geminiClient.js';
 import type { ModelRouter, ModelRouterConfig } from './modelRouter.js';
 import type { PromptManager } from './promptManager.js';
 import type { ResponseProcessor } from './responseProcessor.js';
@@ -152,14 +158,23 @@ export class AiService {
       context?.deadlineOverrideMs !== undefined
         ? Math.min(baseDeadlineMs, Math.max(0, context.deadlineOverrideMs))
         : baseDeadlineMs;
-    const primaryTimeoutMs = Math.min(
-      isVoice ? this.deps.config.geminiVoiceTimeoutMs : this.deps.config.geminiWebTimeoutMs,
-      deadlineMs,
-    );
     const fallbackTimeoutMs = Math.min(
       isVoice
         ? this.deps.config.geminiFallbackTimeoutMs
         : Math.min(this.deps.config.geminiWebTimeoutMs, 6000),
+      deadlineMs,
+    );
+
+    // On voice channels, reserve room for the fast fallback model whenever total remaining budget permits
+    const hasDistinctFallback =
+      this.deps.config.fallbackBehavior === 'fallback_model' &&
+      Boolean(routing.fallbackModel) &&
+      routing.fallbackModel !== routing.primaryModel;
+    const voiceFallbackReserveMs =
+      isVoice && hasDistinctFallback && deadlineMs > 2400 ? Math.min(fallbackTimeoutMs, 1600) : 0;
+    const primaryTimeoutMs = Math.min(
+      isVoice ? this.deps.config.geminiVoiceTimeoutMs : this.deps.config.geminiWebTimeoutMs,
+      Math.max(600, deadlineMs - voiceFallbackReserveMs),
       deadlineMs,
     );
 
@@ -175,11 +190,15 @@ export class AiService {
     let toolResults: NormalizedToolResult<unknown>[] | undefined;
     let execResult: Awaited<ReturnType<FallbackManager['execute']>>;
 
+    const primaryBreaker = this.deps.circuitBreakers.get(routing.primaryModel);
+
     if (
       context?.enableTools &&
       this.deps.functionCallingOrchestrator &&
-      input.userId
+      input.userId &&
+      primaryBreaker.canExecute()
     ) {
+      const fcStartMs = performance.now();
       try {
         const fcOutcome = await this.deps.functionCallingOrchestrator.run({
           model: routing.primaryModel,
@@ -193,6 +212,7 @@ export class AiService {
           deadlineMs,
           perCallTimeoutMs: primaryTimeoutMs,
         });
+        primaryBreaker.recordSuccess();
         toolResults = fcOutcome.toolResults;
         execResult = {
           status: 'success',
@@ -211,8 +231,32 @@ export class AiService {
             },
           ],
         };
-      } catch {
-        // Degrade cleanly through FallbackManager if primary Gemini function-calling throws
+      } catch (fcErr) {
+        const fcDurationMs = Math.max(1, Math.round(performance.now() - fcStartMs));
+        const fcErrorCategory = classifyGeminiError(fcErr);
+        if (shouldTripCircuitBreaker(fcErrorCategory)) {
+          primaryBreaker.recordFailure();
+        }
+        const remainingDeadlineMs = Math.max(
+          0,
+          deadlineMs - Math.round(performance.now() - requestStart),
+        );
+
+        this.deps.logger.warn(
+          {
+            event: 'gemini_function_calling_failed',
+            model: routing.primaryModel,
+            channel: input.channel,
+            errorCategory: fcErrorCategory,
+            statusCode: fcErr instanceof GeminiClientError ? fcErr.statusCode : undefined,
+            durationMs: fcDurationMs,
+            timeoutBudgetMs: primaryTimeoutMs,
+            remainingBudgetMs: remainingDeadlineMs,
+          },
+          'Primary Gemini function-calling request failed; escalating directly to fallback',
+        );
+
+        // Escalate directly to fallbackModel without retrying the same failed primaryModel
         execResult = await this.deps.fallbackManager.execute({
           channel: input.channel,
           primaryModel: routing.primaryModel,
@@ -223,10 +267,14 @@ export class AiService {
           enableSearchGrounding: Boolean(
             input.enableSearchGrounding && this.deps.config.searchGroundingEnabled,
           ),
-          deadlineMs: Math.max(600, deadlineMs - Math.round(performance.now() - requestStart)),
+          deadlineMs: remainingDeadlineMs,
           primaryTimeoutMs,
           fallbackTimeoutMs,
           cacheKey,
+          priorPrimaryFailure: {
+            errorCategory: fcErrorCategory,
+            durationMs: fcDurationMs,
+          },
         });
       }
     } else {

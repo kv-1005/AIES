@@ -312,6 +312,10 @@ export class ConversationService {
         conversationId: activeSession.id,
       });
 
+      // Avoid unnecessary function-calling schema overhead on pure offline voice queries
+      // while keeping tools enabled for all real-time, weather, currency, crypto, news, and web queries.
+      const shouldEnableTools = !isVoice || needsExternalToolsForVoice(input.message);
+
       const aiResult = await this.deps.aiService.generate(aiInput, {
         history: context.history,
         conversationSummary: context.runningSummary ?? undefined,
@@ -319,7 +323,7 @@ export class ConversationService {
         languageInstruction: langRes.promptInstruction,
         relevantMemoriesBlock: context.relevantMemoriesBlock ?? undefined,
         deadlineOverrideMs: voiceDeadlineRemainingMs,
-        enableTools: true,
+        enableTools: shouldEnableTools,
         sessionId: activeSession.id,
       });
 
@@ -465,4 +469,11 @@ export class ConversationService {
     await this.deps.sessionManager.terminateSession(sessionId, userId);
     await this.deps.voiceContinuationManager.clear(sessionId);
   }
+}
+
+const VOICE_REALTIME_TOOL_PATTERN =
+  /\b(weather|forecast|temperature|rain|humidity|wind|climate|convert|currency|exchange rate|usd|inr|eur|gbp|jpy|rupees?|dollars?|euros?|pounds?|crypto|cryptocurrency|bitcoin|btc|ethereum|eth|solana|sol|dogecoin|doge|price of|market cap|news|latest|today|tonight|tomorrow|current|currently|right now|live|recent|trending|score|match|fixture|stock|search|look up|find out|update)\b/i;
+
+export function needsExternalToolsForVoice(message: string): boolean {
+  return VOICE_REALTIME_TOOL_PATTERN.test(message);
 }

@@ -20,6 +20,18 @@ import {
   type IGeminiClient,
 } from '../ai/index.js';
 import { createLogger } from '../config/logger.js';
+import {
+  FunctionCallingOrchestrator,
+  InMemoryToolAuditStore,
+  InMemoryToolCache,
+  InMemoryToolConfirmationStore,
+  InMemoryToolRateLimiter,
+  PermissionGateway,
+  ResultNormalizer,
+  ToolAuditLogger,
+  ToolExecutor,
+  ToolRegistry,
+} from '../tools/index.js';
 
 function createCapturingLogger() {
   const lines: string[] = [];
@@ -477,5 +489,111 @@ describe('Phase 3 – Gemini Intelligence Engine', () => {
     // Verify default logger redaction configuration also strips sensitive keys
     const defaultLogger = createLogger('info', 'production');
     expect(defaultLogger).toBeDefined();
+  });
+
+  it('11. does not retry failed primary model twice when FunctionCallingOrchestrator times out, and preserves Alexa fallback budget', async () => {
+    const calledModels: Array<{ model: string; timeoutMs: number }> = [];
+    const client: IGeminiClient = {
+      isConfigured: () => true,
+      generateContent: vi.fn(async (params: GeminiGenerationParams): Promise<GeminiRawResult> => {
+        calledModels.push({ model: params.model, timeoutMs: params.timeoutMs });
+        if (params.model === 'gemini-3.8-flash') {
+          throw new GeminiClientError(`Gemini request timed out after ${params.timeoutMs}ms`, {
+            statusCode: 504,
+            errorCode: 'TIMEOUT',
+            isTimeout: true,
+          });
+        }
+        return {
+          text: 'Alexander Graham Bell invented the telephone in 1876.',
+          model: params.model,
+          durationMs: 120,
+          usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 12, totalTokenCount: 52 },
+        };
+      }),
+    };
+
+    const { logger, lines } = createCapturingLogger();
+    const circuitBreakers = new CircuitBreakerRegistry({ failureThreshold: 1, resetTimeoutMs: 10_000 });
+    const registry = new ToolRegistry();
+    const executor = new ToolExecutor(
+      registry,
+      new PermissionGateway(new InMemoryToolConfirmationStore(), 180),
+      new InMemoryToolCache(),
+      new InMemoryToolRateLimiter(),
+      new ToolAuditLogger(new InMemoryToolAuditStore(), logger),
+      new ResultNormalizer(),
+      { maxConcurrency: 4, defaultTimeoutMs: 1500 },
+    );
+    const orchestrator = new FunctionCallingOrchestrator(client, registry, executor, logger, {
+      maxRounds: 2,
+    });
+
+    const service = new AiService({
+      config: {
+        alexaMaxLatencyMs: 6000,
+        geminiVoiceTimeoutMs: 3800,
+        geminiFallbackTimeoutMs: 1800,
+        geminiWebTimeoutMs: 12000,
+        fallbackBehavior: 'fallback_model',
+        searchGroundingEnabled: true,
+      },
+      modelRouter: new ModelRouter({
+        defaultModel: 'gemini-3.8-flash',
+        reasoningModel: 'gemini-4-neon',
+        fastModel: 'gemini-3.5-flash-lite',
+        fallbackModel: 'gemini-3.5-flash-lite',
+        allowedModels: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
+      }),
+      promptManager: new PromptManager(),
+      fallbackManager: new FallbackManager({ geminiClient: client, circuitBreakers, logger }),
+      costCalculator: new CostCalculator(),
+      usageTracker: new UsageTracker(new InMemoryUsageStore(), {
+        dailyTokenLimit: 500_000,
+        monthlyCostLimitUsd: 25,
+        softWarningPercent: 80,
+        action: 'warn',
+      }),
+      responseProcessor: new ResponseProcessor(),
+      circuitBreakers,
+      functionCallingOrchestrator: orchestrator,
+      logger,
+    });
+
+    // Simulate 1500ms pre-AI overhead (deadlineOverrideMs = 4500ms out of 6000ms Alexa ceiling)
+    const testUserId = '11111111-1111-4111-8111-111111111111';
+    const res1 = await service.generate(
+      aiGenerateRequestSchema.parse({
+        prompt: 'What is the latest news on quantum computing?',
+        channel: 'alexa',
+        userId: testUserId,
+      }),
+      { enableTools: true, deadlineOverrideMs: 4500 },
+    );
+
+    // Primary model must be called ONCE (never retried twice), with fallback reserve preserved!
+    expect(calledModels.map((c) => c.model)).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    expect(calledModels[0]?.timeoutMs).toBeLessThanOrEqual(2900);
+    expect(calledModels[1]?.timeoutMs).toBeGreaterThanOrEqual(1500);
+    expect(res1.status).toBe('fallback_success');
+    expect(res1.modelId).toBe('gemini-3.5-flash-lite');
+    expect(res1.text).toContain('Alexander Graham Bell');
+    expect(res1.usage.totalTokens).toBe(52);
+    expect(lines.join('\n')).toContain('gemini_function_calling_failed');
+
+    // Second request while primary circuit breaker is OPEN skips primary completely (0 primary calls!)
+    calledModels.length = 0;
+    const res2 = await service.generate(
+      aiGenerateRequestSchema.parse({
+        prompt: 'Who invented the telephone?',
+        channel: 'alexa',
+        userId: testUserId,
+      }),
+      { enableTools: true, deadlineOverrideMs: 5500 },
+    );
+
+    expect(calledModels.map((c) => c.model)).toEqual(['gemini-3.5-flash-lite']);
+    expect(res2.status).toBe('fallback_success');
+    expect(res2.fallbackReason).toBe('circuit_open');
   });
 });

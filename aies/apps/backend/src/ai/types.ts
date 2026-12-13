@@ -128,6 +128,15 @@ export interface FallbackExecutionInput {
   primaryTimeoutMs: number;
   fallbackTimeoutMs: number;
   cacheKey?: string;
+  /**
+   * When an upstream orchestrator (e.g. FunctionCallingOrchestrator) already attempted
+   * primaryModel and failed, pass its failure here so FallbackManager does NOT waste
+   * remaining Alexa deadline budget retrying the exact same primaryModel a second time.
+   */
+  priorPrimaryFailure?: {
+    errorCategory: AiErrorCategory;
+    durationMs: number;
+  };
 }
 
 export interface FallbackExecutionResult {

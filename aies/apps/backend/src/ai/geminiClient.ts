@@ -134,6 +134,8 @@ export class GoogleGenAiClient implements IGeminiClient {
           ...(toolsConfig ? { tools: toolsConfig } : {}),
         },
       });
+      // Prevent unhandled rejection if timeoutPromise wins the race and aborts sdkPromise
+      sdkPromise.catch(() => {});
 
       const response = await Promise.race([sdkPromise, timeoutPromise]);
       const durationMs = Math.max(1, Math.round(performance.now() - start));
