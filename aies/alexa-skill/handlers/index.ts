@@ -42,7 +42,7 @@ const LOCALE_COPY: Record<
     help: 'You can ask me general questions, coding explanations, weather, currency conversions, crypto prices, or say switch to concise mode. What would you like to try?',
     goodbye: 'Goodbye! Talk to you soon.',
     fallback:
-      'Sorry, I did not quite catch that. Try saying ask followed by your question, or ask for the weather or an exchange rate.',
+      'Sorry, I did not quite catch that. You can ask any question directly, such as who invented the telephone, or check weather and exchange rates.',
     error: 'Sorry, I had trouble answering that right now. Please try again in a moment.',
     thinking: 'Let me check that for you.',
     emptyQuery: 'What would you like me to answer?',
@@ -55,7 +55,7 @@ const LOCALE_COPY: Record<
     help: 'Ask me any question, check weather, convert currencies, check crypto prices, or say switch to concise or detailed mode. What would you like to ask?',
     goodbye: 'Goodbye!',
     fallback:
-      'Sorry, I did not catch that. Try saying ask followed by your question.',
+      'Sorry, I did not catch that. You can ask any question directly, such as who invented the telephone, or check weather and currency rates.',
     error: 'Sorry, I ran into a temporary problem. Please try again shortly.',
     thinking: 'One moment while I check that.',
     emptyQuery: 'What would you like to ask?',
@@ -324,11 +324,15 @@ export function createAiesAlexaSkill(options: CreateAiesSkillOptions): Ask.Skill
       return false;
     },
     async handle(handlerInput) {
+      const attrs = handlerInput.attributesManager.getSessionAttributes<AiesSessionAttributes>();
+      const message = attrs.hasMoreChunks
+        ? 'continue'
+        : 'Please elaborate further on your previous answer.';
       return runConversationAndRespond({
         handlerInput,
         options,
-        message: 'continue',
-        sendProgressive: false,
+        message,
+        sendProgressive: !attrs.hasMoreChunks,
       });
     },
   };
