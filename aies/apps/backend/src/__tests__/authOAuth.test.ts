@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
+import type { Logger } from 'pino';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.js';
 import { parseEnv } from '../config/env.js';
 import { createLogger } from '../config/logger.js';
+import { InMemoryOAuthStore } from '../oauth/oauthStore.js';
 import { computePkceS256Challenge } from '../oauth/oauthService.js';
 
 const silentLogger = createLogger('silent', 'test');
@@ -392,5 +394,297 @@ describe('Phase 7 – User Auth & OAuth 2.0 Authorization Server (PKCE S256)', (
 
     expect(res.status).toBe(503);
     expect(res.body.error).toBe('server_error');
+  });
+
+  it('enforces registration input validation, case-insensitive duplicate protection, and OAuth linking compatibility', async () => {
+    const app = buildTestApp();
+
+    // Invalid email -> 400
+    const badEmail = await request(app).post('/api/v1/auth/register').send({
+      email: 'not-an-email',
+      password: 'ValidPassword123',
+      displayName: 'Test User',
+    });
+    expect(badEmail.status).toBe(400);
+
+    // Weak password (missing uppercase & digit, too short) -> 400
+    const weakPassword = await request(app).post('/api/v1/auth/register').send({
+      email: 'user@example.com',
+      password: 'weak',
+      displayName: 'Test User',
+    });
+    expect(weakPassword.status).toBe(400);
+
+    // Short display name -> 400
+    const shortName = await request(app).post('/api/v1/auth/register').send({
+      email: 'user@example.com',
+      password: 'ValidPassword123',
+      displayName: 'A',
+    });
+    expect(shortName.status).toBe(400);
+
+    // Valid registration normalizes email to lowercase
+    const created = await request(app).post('/api/v1/auth/register').send({
+      email: '  NewUser@Example.COM  ',
+      password: 'ValidPassword123',
+      displayName: '  New User  ',
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.data.user.email).toBe('newuser@example.com');
+    expect(created.body.data.user.displayName).toBe('New User');
+    expect(created.body.data.user.passwordHash).toBeUndefined();
+
+    // Case-insensitive duplicate email -> 409 EMAIL_ALREADY_REGISTERED
+    const duplicate = await request(app).post('/api/v1/auth/register').send({
+      email: 'NEWUSER@example.com',
+      password: 'AnotherPassword123',
+      displayName: 'Duplicate User',
+    });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error.code).toBe('EMAIL_ALREADY_REGISTERED');
+
+    // Newly registered account works directly with OAuth 2.0 Account Linking (/oauth/authorize)
+    const verifier = crypto.randomBytes(40).toString('base64url');
+    const challenge = computePkceS256Challenge(verifier);
+    const page = await request(app).get('/oauth/authorize').query({
+      client_id: CLIENT_ID,
+      redirect_uri: REDIRECT_URI,
+      response_type: 'code',
+      state: 'reg-oauth-state-1',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+    });
+    expect(page.status).toBe(200);
+    const csrf = extractHiddenCsrf(page.text);
+    const approve = await request(app)
+      .post('/oauth/authorize')
+      .set('Cookie', page.headers['set-cookie'] as string[])
+      .type('form')
+      .send({
+        csrf_token: csrf,
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        state: 'reg-oauth-state-1',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        email: 'newuser@example.com',
+        password: 'ValidPassword123',
+        decision: 'approve',
+      });
+    expect(approve.status).toBe(302);
+    expect(approve.headers.location).toContain('code=aies_ac_');
+    expect(approve.headers.location).toContain('state=reg-oauth-state-1');
+  });
+
+  it('handles POST /oauth/authorize from mobile WebViews (Origin: null / external origin), invalid credentials, invalid CSRF, invalid redirect_uri, and DB failures safely', async () => {
+    const app = buildTestApp();
+
+    await request(app).post('/api/v1/auth/register').send({
+      email: 'mobile-user@example.com',
+      password: 'MobilePassword123',
+      displayName: 'Mobile User',
+    });
+
+    const verifier = crypto.randomBytes(40).toString('base64url');
+    const challenge = computePkceS256Challenge(verifier);
+
+    const startAuthorize = async () => {
+      const page = await request(app).get('/oauth/authorize').query({
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        state: 'alexa-mobile-state-1',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+      });
+      expect(page.status).toBe(200);
+      return {
+        csrf: extractHiddenCsrf(page.text),
+        cookies: page.headers['set-cookie'] as string[],
+      };
+    };
+
+    // 1. Mobile Alexa WebView POST with Origin: null (reproduces prod 500 regression) -> must succeed with 302
+    const s1 = await startAuthorize();
+    const approveNullOrigin = await request(app)
+      .post('/oauth/authorize')
+      .set('Origin', 'null')
+      .set('Cookie', s1.cookies)
+      .type('form')
+      .send({
+        csrf_token: s1.csrf,
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        scope: '',
+        state: 'alexa-mobile-state-1',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        email: 'mobile-user@example.com',
+        password: 'MobilePassword123',
+        decision: 'approve',
+      });
+    expect(approveNullOrigin.status).toBe(302);
+    expect(approveNullOrigin.headers.location).toContain('code=aies_ac_');
+    expect(approveNullOrigin.headers.location).toContain('state=alexa-mobile-state-1');
+    expect(approveNullOrigin.headers['access-control-allow-origin']).toBeUndefined();
+
+    // 2. Invalid credentials -> 401 re-rendered HTML form with fresh CSRF & generic error
+    const s2 = await startAuthorize();
+    const wrongPass = await request(app)
+      .post('/oauth/authorize')
+      .set('Origin', 'https://alexa.amazon.in')
+      .set('Cookie', s2.cookies)
+      .type('form')
+      .send({
+        csrf_token: s2.csrf,
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        state: 'alexa-mobile-state-1',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        email: 'mobile-user@example.com',
+        password: 'WrongPassword999',
+        decision: 'approve',
+      });
+    expect(wrongPass.status).toBe(401);
+    expect(wrongPass.text).toContain('Invalid email or password');
+    expect(extractHiddenCsrf(wrongPass.text)).not.toBe(s2.csrf);
+
+    // 3. Invalid CSRF even with Origin: null -> 403 access_denied
+    const badCsrf = await request(app)
+      .post('/oauth/authorize')
+      .set('Origin', 'null')
+      .set('Cookie', s2.cookies)
+      .type('form')
+      .send({
+        csrf_token: 'invalid-csrf-token',
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        state: 'alexa-mobile-state-1',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        email: 'mobile-user@example.com',
+        password: 'MobilePassword123',
+        decision: 'approve',
+      });
+    expect(badCsrf.status).toBe(403);
+    expect(badCsrf.body.error).toBe('access_denied');
+
+    // 4. Invalid redirect_uri on POST -> 400 invalid_request
+    const s3 = await startAuthorize();
+    const badRedirect = await request(app)
+      .post('/oauth/authorize')
+      .set('Origin', 'null')
+      .set('Cookie', s3.cookies)
+      .type('form')
+      .send({
+        csrf_token: s3.csrf,
+        client_id: CLIENT_ID,
+        redirect_uri: 'https://evil.example.com/steal',
+        response_type: 'code',
+        state: 'alexa-mobile-state-1',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        email: 'mobile-user@example.com',
+        password: 'MobilePassword123',
+        decision: 'approve',
+      });
+    expect(badRedirect.status).toBe(400);
+    expect(badRedirect.body.error).toBe('invalid_request');
+
+    // 5. Strict REST API CORS still omits Access-Control-Allow-Origin for disallowed origins
+    const corsCheck = await request(app)
+      .get('/api/v1/system/live')
+      .set('Origin', 'https://untrusted.example.com');
+    expect(corsCheck.status).toBe(200);
+    expect(corsCheck.headers['access-control-allow-origin']).toBeUndefined();
+
+    // 6. Database failure on saveAuthorizationCode -> 500 server_error (NOT 401) + safe diagnostic log with zero secrets
+    const loggedErrors: Array<Record<string, unknown>> = [];
+    const spyLogger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      debug: vi.fn(),
+      error: vi.fn((obj: Record<string, unknown>) => {
+        loggedErrors.push(obj);
+      }),
+    } as unknown as Logger;
+
+    const failingOAuthStore = new InMemoryOAuthStore();
+    vi.spyOn(failingOAuthStore, 'saveAuthorizationCode').mockRejectedValue(
+      new Error('insert or update on table "oauth_authorization_codes" violates foreign key constraint'),
+    );
+
+    const dbFailEnv = parseEnv({
+      NODE_ENV: 'test',
+      PORT: '3001',
+      JWT_ACCESS_SECRET: 'a'.repeat(32),
+      JWT_REFRESH_SECRET: 'b'.repeat(32),
+      APP_ENCRYPTION_KEY: '0123456789abcdef'.repeat(4),
+      DATABASE_URL: 'postgresql://aies:password@localhost:5432/aies',
+      REDIS_URL: 'redis://localhost:6379',
+      OAUTH_ALEXA_CLIENT_ID: CLIENT_ID,
+      OAUTH_ALEXA_CLIENT_SECRET: CLIENT_SECRET,
+      OAUTH_ALLOWED_REDIRECT_URIS: REDIRECT_URI,
+      GEMINI_API_KEY: 'test-key',
+    });
+
+    const dbFailApp = createApp({
+      env: dbFailEnv,
+      logger: spyLogger,
+      healthDeps: {
+        checkPostgres: async () => ({ connected: true, pgvectorEnabled: true, latencyMs: 1 }),
+        checkRedis: async () => ({ connected: true, latencyMs: 1 }),
+      },
+      authDeps: { oauthStore: failingOAuthStore },
+      alexaDeps: { verifySignature: false, verifyTimestamp: false },
+    });
+
+    const secretPassword = 'DbFailureSecretPass123';
+    await request(dbFailApp).post('/api/v1/auth/register').send({
+      email: 'dbfail@example.com',
+      password: secretPassword,
+      displayName: 'DB Fail User',
+    });
+
+    const dbPage = await request(dbFailApp).get('/oauth/authorize').query({
+      client_id: CLIENT_ID,
+      redirect_uri: REDIRECT_URI,
+      response_type: 'code',
+      state: 'db-fail-state-1',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+    });
+    const dbCsrf = extractHiddenCsrf(dbPage.text);
+    const dbFailRes = await request(dbFailApp)
+      .post('/oauth/authorize')
+      .set('Origin', 'null')
+      .set('Cookie', dbPage.headers['set-cookie'] as string[])
+      .type('form')
+      .send({
+        csrf_token: dbCsrf,
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        state: 'db-fail-state-1',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        email: 'dbfail@example.com',
+        password: secretPassword,
+        decision: 'approve',
+      });
+
+    expect(dbFailRes.status).toBe(500);
+    expect(dbFailRes.body.error).toBe('server_error');
+    expect(loggedErrors.length).toBeGreaterThanOrEqual(1);
+    const loggedJson = JSON.stringify(loggedErrors);
+    expect(loggedJson).toContain('oauth_post_authorize_error');
+    expect(loggedJson).toContain('violates foreign key constraint');
+    expect(loggedJson).not.toContain(secretPassword);
+    expect(loggedJson).not.toContain(dbCsrf);
   });
 });

@@ -435,20 +435,19 @@ export function createApp(options: CreateAppOptions): Express {
   }
 
   app.use(helmet());
-  app.use(
-    cors({
-      origin: (origin, callback) => {
-        if (!origin || env.CORS_ALLOWED_ORIGINS.includes(origin)) {
-          callback(null, true);
-          return;
-        }
-        callback(new Error('Origin not allowed by CORS policy'));
-      },
-      credentials: true,
-    }),
-  );
-
   app.use(correlationIdMiddleware);
+
+  const apiCors = cors({
+    origin: (origin, callback) => {
+      if (!origin || env.CORS_ALLOWED_ORIGINS.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      // Omit CORS headers for disallowed browser origins without throwing 500
+      callback(null, false);
+    },
+    credentials: true,
+  });
 
   // Build shared services first so Alexa raw-body endpoint can be mounted BEFORE express.json()
   const authStore = authDeps?.authStore ?? new InMemoryAuthStore(authDeps?.now);
@@ -476,7 +475,7 @@ export function createApp(options: CreateAppOptions): Express {
     defaultClient: defaultAlexaOAuthClient,
     now: authDeps?.now,
   });
-  const oauthController = new OAuthController(oauthService, env.NODE_ENV === 'production');
+  const oauthController = new OAuthController(oauthService, env.NODE_ENV === 'production', logger);
 
   const healthService = new HealthService({ env, ...healthDeps });
   const healthController = new HealthController(healthService);
@@ -544,7 +543,9 @@ export function createApp(options: CreateAppOptions): Express {
   // OAuth 2.0 Authorization Server routes (/oauth/authorize, /oauth/token, /oauth/revoke)
   app.use('/oauth', createOAuthRouter(oauthController));
 
-  // Global JSON body parser for standard REST API routes
+  // Global JSON body parser & CORS policy for standard REST API routes (/api/v1/*)
+  // Mounted AFTER /api/v1/alexa (raw body) and /oauth (CSRF-protected HTML form & OAuth server)
+  app.use('/api/v1', apiCors);
   app.use(express.json({ limit: '1mb' }));
 
   // Authenticated Alexa account unlink endpoint

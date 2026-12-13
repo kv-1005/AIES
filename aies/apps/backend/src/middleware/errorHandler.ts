@@ -58,7 +58,20 @@ export function createErrorHandler(logger: Logger) {
       return;
     }
 
-    logger.error({ err, correlationId: req.correlationId, path: req.originalUrl }, 'Unhandled server error');
+    const errorName = err instanceof Error ? err.name : 'Error';
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    const stack = err instanceof Error ? err.stack : undefined;
+    logger.error(
+      {
+        errorName,
+        errorMessage,
+        stack,
+        method: req.method,
+        correlationId: req.correlationId,
+        path: req.originalUrl,
+      },
+      'Unhandled server error',
+    );
 
     const body: ApiErrorResponse = {
       success: false,

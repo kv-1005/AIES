@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import type { Logger } from 'pino';
+import { AppError } from '../middleware/errorHandler.js';
 import { renderMobileAuthorizePage } from '../oauth/authorizePage.js';
 import { OAuthProtocolError, type OAuthService } from '../oauth/oauthService.js';
 
@@ -13,7 +15,11 @@ function parseCookieHeader(cookieHeader?: string): Record<string, string> {
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    result[key] = decodeURIComponent(val);
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
   }
   return result;
 }
@@ -42,7 +48,27 @@ export class OAuthController {
   constructor(
     private readonly oauthService: OAuthService,
     private readonly isProduction: boolean,
+    private readonly logger?: Logger,
   ) {}
+
+  private logUnexpectedError(event: string, req: Request, err: unknown): void {
+    const errorName = err instanceof Error ? err.name : 'Error';
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    const stack = err instanceof Error ? err.stack : undefined;
+    // Never log passwords, cookies, CSRF tokens, authorization codes, or OAuth tokens
+    this.logger?.error(
+      {
+        event,
+        method: req.method,
+        path: req.path,
+        correlationId: req.correlationId,
+        errorName,
+        errorMessage,
+        stack,
+      },
+      'OAuth endpoint error',
+    );
+  }
 
   public getAuthorize = async (req: Request, res: Response): Promise<void> => {
     try {
@@ -86,6 +112,7 @@ export class OAuthController {
         res.status(err.statusCode).json(err.toResponse());
         return;
       }
+      this.logUnexpectedError('oauth_get_authorize_error', req, err);
       res.status(500).json({ error: 'server_error', error_description: 'Unable to start authorization' });
     }
   };
@@ -135,7 +162,11 @@ export class OAuthController {
         });
         res.clearCookie(CSRF_COOKIE_NAME, { path: '/oauth/authorize' });
         res.redirect(302, redirectUrl);
-      } catch {
+      } catch (approveErr) {
+        // Only invalid user credentials should re-render the 401 form; DB/system failures must propagate
+        if (!(approveErr instanceof AppError && approveErr.statusCode === 401)) {
+          throw approveErr;
+        }
         // Re-render mobile page with fresh CSRF token & generic non-enumerating error
         const freshCsrf = crypto.randomBytes(24).toString('base64url');
         res.cookie(CSRF_COOKIE_NAME, freshCsrf, {
@@ -165,6 +196,7 @@ export class OAuthController {
         res.status(err.statusCode).json(err.toResponse());
         return;
       }
+      this.logUnexpectedError('oauth_post_authorize_error', req, err);
       res.status(500).json({ error: 'server_error', error_description: 'Authorization failed' });
     }
   };
@@ -196,6 +228,7 @@ export class OAuthController {
       // CRITICAL for Amazon Alexa Account Linking:
       // Transient DB/infrastructure errors MUST return 503 server_error (NOT 400 invalid_grant)
       // so Amazon does not accidentally unlink the user's Echo device.
+      this.logUnexpectedError('oauth_post_token_error', req, err);
       res.status(503).json({
         error: 'server_error',
         error_description: 'Temporary service unavailability while processing token request',
@@ -229,6 +262,7 @@ export class OAuthController {
         res.status(err.statusCode).json(err.toResponse());
         return;
       }
+      this.logUnexpectedError('oauth_post_revoke_error', req, err);
       res.status(500).json({ error: 'server_error', error_description: 'Revocation failed' });
     }
   };

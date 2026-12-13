@@ -155,7 +155,11 @@ export class OAuthService {
       throw new OAuthProtocolError(400, 'invalid_request', 'OAuth state parameter is required');
     }
 
-    const requestedScopes = (params.scope ?? client.allowedScopes.join(' '))
+    const rawScope =
+      params.scope && params.scope.trim().length > 0
+        ? params.scope
+        : client.allowedScopes.join(' ');
+    const requestedScopes = rawScope
       .split(/\s+/)
       .map((s) => s.trim())
       .filter(Boolean);

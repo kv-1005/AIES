@@ -21,7 +21,7 @@
         {
           "name": "WeatherIntent",
           "slots": [
-            { "name": "location", "type": "AMAZON.US_CITY" },
+            { "name": "location", "type": "AMAZON.City" },
             { "name": "forecastDays", "type": "AMAZON.NUMBER" }
           ],
           "samples": [
