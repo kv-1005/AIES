@@ -249,6 +249,67 @@ export function createAiesAlexaSkill(options: CreateAiesSkillOptions): Ask.Skill
     },
   };
 
+  const createFramedQuestionHandler = (
+    intentName: string,
+    slotName: string,
+    formatMessage: (slotValue: string) => string,
+  ): Ask.RequestHandler => ({
+    canHandle(handlerInput) {
+      return (
+        Ask.getRequestType(handlerInput.requestEnvelope) === 'IntentRequest' &&
+        Ask.getIntentName(handlerInput.requestEnvelope) === intentName
+      );
+    },
+    async handle(handlerInput) {
+      const value = getSlotValue(handlerInput, slotName);
+      if (!value) {
+        const locale = getLocale(handlerInput);
+        const ssml = buildAlexaSsml({ text: LOCALE_COPY[locale].emptyQuery, locale }).ssml;
+        return handlerInput.responseBuilder
+          .speak(ssml)
+          .reprompt(ssml)
+          .withShouldEndSession(false)
+          .getResponse();
+      }
+      return runConversationAndRespond({
+        handlerInput,
+        options,
+        message: formatMessage(value),
+        sendProgressive: true,
+      });
+    },
+  });
+
+  const WhoQuestionIntentHandler = createFramedQuestionHandler(
+    AIES_INTENTS.WHO_QUESTION,
+    'subject',
+    (subject) => `Who invented, discovered, created, or is ${subject}?`,
+  );
+
+  const WhatQuestionIntentHandler = createFramedQuestionHandler(
+    AIES_INTENTS.WHAT_QUESTION,
+    'topic',
+    (topic) => `What is ${topic}?`,
+  );
+
+  const WhyQuestionIntentHandler = createFramedQuestionHandler(
+    AIES_INTENTS.WHY_QUESTION,
+    'topic',
+    (topic) => `Explain why ${topic}.`,
+  );
+
+  const HowQuestionIntentHandler = createFramedQuestionHandler(
+    AIES_INTENTS.HOW_QUESTION,
+    'topic',
+    (topic) => `Explain how ${topic}.`,
+  );
+
+  const ExplainTopicIntentHandler = createFramedQuestionHandler(
+    AIES_INTENTS.EXPLAIN_TOPIC,
+    'topic',
+    (topic) => `Explain ${topic}.`,
+  );
+
   const WeatherIntentHandler: Ask.RequestHandler = {
     canHandle(handlerInput) {
       return (
@@ -496,6 +557,11 @@ export function createAiesAlexaSkill(options: CreateAiesSkillOptions): Ask.Skill
     .addRequestHandlers(
       LaunchRequestHandler,
       GeneralQueryIntentHandler,
+      WhoQuestionIntentHandler,
+      WhatQuestionIntentHandler,
+      WhyQuestionIntentHandler,
+      HowQuestionIntentHandler,
+      ExplainTopicIntentHandler,
       WeatherIntentHandler,
       CurrencyIntentHandler,
       CryptoIntentHandler,

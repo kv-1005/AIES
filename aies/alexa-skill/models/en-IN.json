@@ -1,67 +1,125 @@
 {
   "interactionModel": {
     "languageModel": {
-      "invocationName": "my ai",
+      "invocationName": "tara",
       "intents": [
+        {
+          "name": "WhoQuestionIntent",
+          "slots": [{ "name": "subject", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "who invented {subject}",
+            "who discovered {subject}",
+            "who created {subject}",
+            "who built {subject}",
+            "who founded {subject}",
+            "who wrote {subject}",
+            "who developed {subject}",
+            "who designed {subject}",
+            "who made {subject}",
+            "who pioneered {subject}",
+            "who composed {subject}",
+            "who painted {subject}",
+            "who started {subject}",
+            "who led {subject}",
+            "who won {subject}",
+            "who is {subject}",
+            "who was {subject}",
+            "who were {subject}"
+          ]
+        },
+        {
+          "name": "WhatQuestionIntent",
+          "slots": [{ "name": "topic", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "what is {topic}",
+            "what are {topic}",
+            "what was {topic}",
+            "what were {topic}",
+            "what does {topic}",
+            "what do {topic}",
+            "what is the meaning of {topic}",
+            "what is the definition of {topic}",
+            "what causes {topic}",
+            "what happens when {topic}"
+          ]
+        },
+        {
+          "name": "WhyQuestionIntent",
+          "slots": [{ "name": "topic", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "why is {topic}",
+            "why are {topic}",
+            "why does {topic}",
+            "why do {topic}",
+            "why did {topic}",
+            "why was {topic}",
+            "why were {topic}",
+            "why can {topic}",
+            "why should {topic}"
+          ]
+        },
+        {
+          "name": "HowQuestionIntent",
+          "slots": [{ "name": "topic", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "how does {topic}",
+            "how do {topic}",
+            "how is {topic}",
+            "how are {topic}",
+            "how did {topic}",
+            "how to {topic}",
+            "how can i {topic}",
+            "how can you {topic}",
+            "how do i {topic}"
+          ]
+        },
+        {
+          "name": "ExplainTopicIntent",
+          "slots": [{ "name": "topic", "type": "AMAZON.SearchQuery" }],
+          "samples": [
+            "explain {topic}",
+            "explain about {topic}",
+            "explain to me {topic}",
+            "can you explain {topic}",
+            "describe {topic}",
+            "define {topic}",
+            "tell me about {topic}",
+            "teach me about {topic}",
+            "summarize {topic}",
+            "compare {topic}",
+            "difference between {topic}",
+            "meaning of {topic}"
+          ]
+        },
         {
           "name": "GeneralQueryIntent",
           "slots": [{ "name": "query", "type": "AMAZON.SearchQuery" }],
           "samples": [
-            "who {query}",
-            "who is {query}",
-            "what {query}",
-            "what is {query}",
-            "what are {query}",
-            "when {query}",
-            "where {query}",
-            "which {query}",
-            "why {query}",
-            "why is {query}",
-            "why does {query}",
-            "how {query}",
-            "how does {query}",
-            "how to {query}",
-            "is {query}",
-            "are {query}",
-            "does {query}",
-            "do {query}",
-            "did {query}",
-            "can {query}",
-            "can you {query}",
-            "could you {query}",
-            "should {query}",
-            "explain {query}",
-            "describe {query}",
-            "define {query}",
-            "meaning of {query}",
-            "summarize {query}",
-            "compare {query}",
-            "difference between {query}",
-            "analyze {query}",
+            "ask {query}",
+            "ask about {query}",
+            "search for {query}",
+            "look up {query}",
+            "find out {query}",
+            "when did {query}",
+            "when was {query}",
+            "where is {query}",
+            "where was {query}",
+            "which is {query}",
+            "can you tell me {query}",
+            "could you tell me {query}",
+            "help me with {query}",
             "solve {query}",
             "calculate {query}",
             "debug {query}",
-            "write {query}",
-            "teach me {query}",
-            "help me {query}",
-            "tell me {query}",
-            "tell me about {query}",
-            "give me {query}",
+            "write code for {query}",
+            "analyze {query}",
             "recommend {query}",
             "suggest {query}",
             "what about {query}",
             "how about {query}",
-            "and {query}",
-            "also {query}",
             "elaborate on {query}",
             "clarify {query}",
-            "ask {query}",
-            "search {query}",
-            "look up {query}",
-            "find {query}",
-            "about {query}",
-            "answer {query}",
-            "check {query}"
+            "answer {query}"
           ]
         },
         {
@@ -166,7 +224,12 @@
             { "name": { "value": "dogecoin", "synonyms": ["DOGE"] } }
           ]
         }
-      ]
+      ],
+      "modelConfiguration": {
+        "fallbackIntentSensitivity": {
+          "level": "LOW"
+        }
+      }
     }
   }
 }

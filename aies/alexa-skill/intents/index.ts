@@ -3,6 +3,11 @@ export const ALEXA_SAFE_BUDGET_MS = 6000;
 
 export const AIES_INTENTS = {
   GENERAL_QUERY: 'GeneralQueryIntent',
+  WHO_QUESTION: 'WhoQuestionIntent',
+  WHAT_QUESTION: 'WhatQuestionIntent',
+  WHY_QUESTION: 'WhyQuestionIntent',
+  HOW_QUESTION: 'HowQuestionIntent',
+  EXPLAIN_TOPIC: 'ExplainTopicIntent',
   WEATHER: 'WeatherIntent',
   CURRENCY: 'CurrencyIntent',
   CRYPTO: 'CryptoIntent',

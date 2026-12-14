@@ -681,31 +681,146 @@ describe('Phase 7 – Alexa Custom Skill Endpoint (/api/v1/alexa/request) & Secu
 
     const user = await registerAndLinkUser(app, 'voice-intent@example.com');
 
-    // Carrier-stripped 1-word SearchQuery ("What is photosynthesis?" -> slot query: "photosynthesis")
-    const res = await request(app)
-      .post('/api/v1/alexa/request')
-      .set('Content-Type', 'application/json')
-      .send(
-        JSON.stringify(
-          buildAlexaEnvelope({
-            requestType: 'IntentRequest',
-            intentName: 'GeneralQueryIntent',
-            slots: { query: { name: 'query', value: 'photosynthesis' } },
-            accessToken: user.oauthAccessToken,
-          }),
-        ),
-      );
+    const regressionCases: Array<{
+      label: string;
+      intentName: string;
+      slots: Record<string, { name: string; value: string }>;
+      locale: string;
+      expectedPromptPart: string;
+      expectedIntent: string;
+    }> = [
+      {
+        label: 'Who discovered gravity?',
+        intentName: 'WhoQuestionIntent',
+        slots: { subject: { name: 'subject', value: 'gravity' } },
+        locale: 'en-IN',
+        expectedPromptPart: 'gravity',
+        expectedIntent: 'KNOWLEDGE_QUERY',
+      },
+      {
+        label: 'Who invented the telephone?',
+        intentName: 'WhoQuestionIntent',
+        slots: { subject: { name: 'subject', value: 'the telephone' } },
+        locale: 'en-IN',
+        expectedPromptPart: 'the telephone',
+        expectedIntent: 'KNOWLEDGE_QUERY',
+      },
+      {
+        label: 'Who created the internet?',
+        intentName: 'WhoQuestionIntent',
+        slots: { subject: { name: 'subject', value: 'the internet' } },
+        locale: 'en-US',
+        expectedPromptPart: 'the internet',
+        expectedIntent: 'KNOWLEDGE_QUERY',
+      },
+      {
+        label: 'What is photosynthesis?',
+        intentName: 'WhatQuestionIntent',
+        slots: { topic: { name: 'topic', value: 'photosynthesis' } },
+        locale: 'en-IN',
+        expectedPromptPart: 'What is photosynthesis?',
+        expectedIntent: 'KNOWLEDGE_QUERY',
+      },
+      {
+        label: 'Why is the sky blue?',
+        intentName: 'WhyQuestionIntent',
+        slots: { topic: { name: 'topic', value: 'the sky blue' } },
+        locale: 'en-IN',
+        expectedPromptPart: 'Explain why the sky blue.',
+        expectedIntent: 'EXPLANATION',
+      },
+      {
+        label: 'How does machine learning work?',
+        intentName: 'HowQuestionIntent',
+        slots: { topic: { name: 'topic', value: 'machine learning work' } },
+        locale: 'en-IN',
+        expectedPromptPart: 'Explain how machine learning work.',
+        expectedIntent: 'EXPLANATION',
+      },
+      {
+        label: 'Explain artificial intelligence.',
+        intentName: 'ExplainTopicIntent',
+        slots: { topic: { name: 'topic', value: 'artificial intelligence' } },
+        locale: 'en-US',
+        expectedPromptPart: 'Explain artificial intelligence.',
+        expectedIntent: 'EXPLANATION',
+      },
+      {
+        label: 'Solve quadratic equations (GeneralQueryIntent)',
+        intentName: 'GeneralQueryIntent',
+        slots: { query: { name: 'query', value: 'quadratic equations' } },
+        locale: 'en-IN',
+        expectedPromptPart: 'quadratic equations',
+        expectedIntent: 'GENERAL_QUESTION',
+      },
+    ];
 
-    expect(res.status).toBe(200);
-    expect(capturedPrompts).toHaveLength(1);
-    expect(capturedPrompts[0]?.prompt).toBe('photosynthesis');
-    expect(capturedPrompts[0]?.model).toBe('gemini-3.5-flash-lite');
-    expect(capturedPrompts[0]?.timeoutMs).toBeLessThanOrEqual(6000);
+    let attrs: Record<string, unknown> | undefined;
+    for (const [idx, tc] of regressionCases.entries()) {
+      const res = await request(app)
+        .post('/api/v1/alexa/request')
+        .set('Content-Type', 'application/json')
+        .send(
+          JSON.stringify(
+            buildAlexaEnvelope({
+              requestType: 'IntentRequest',
+              intentName: tc.intentName,
+              slots: tc.slots,
+              locale: tc.locale,
+              accessToken: user.oauthAccessToken,
+              sessionAttributes: attrs,
+            }),
+          ),
+        );
 
-    const turnLog = infoLogs.find((l) => l.event === 'alexa_turn_completed');
-    expect(turnLog).toBeDefined();
-    expect(turnLog?.intent).toBe('GENERAL_QUESTION');
-    expect(turnLog?.selectedModel).toBe('gemini-3.5-flash-lite');
-    expect(turnLog?.responseStatus).toBe('success');
+      expect(res.status, tc.label).toBe(200);
+      expect(res.body.response.card?.type, tc.label).toBe('Simple');
+      expect(res.body.response.shouldEndSession, tc.label).toBe(false);
+      attrs = res.body.sessionAttributes as Record<string, unknown>;
+
+      const promptRecord = capturedPrompts[idx];
+      expect(promptRecord?.prompt, tc.label).toContain(tc.expectedPromptPart);
+      expect(promptRecord?.model, tc.label).toBe('gemini-3.5-flash-lite');
+      expect(promptRecord?.timeoutMs, tc.label).toBeLessThanOrEqual(6000);
+
+      const turnLogs = infoLogs.filter((l) => l.event === 'alexa_turn_completed');
+      const turnLog = turnLogs[idx];
+      expect(turnLog?.intent, tc.label).toBe(tc.expectedIntent);
+      expect(turnLog?.intent, tc.label).not.toBe('UNKNOWN');
+      expect(turnLog?.selectedModel, tc.label).toBe('gemini-3.5-flash-lite');
+      expect(turnLog?.responseStatus, tc.label).toBe('success');
+    }
+
+    // Verify safe HTTP diagnostics captured locale, intentName, and hasQuerySlot without logging raw slot text
+    const httpLogs = infoLogs.filter((l) => l.event === 'alexa_http_request');
+    expect(httpLogs).toHaveLength(regressionCases.length);
+    expect(httpLogs[0]).toMatchObject({
+      locale: 'en-IN',
+      intentName: 'WhoQuestionIntent',
+      hasQuerySlot: true,
+    });
+    expect(httpLogs[3]).toMatchObject({
+      locale: 'en-IN',
+      intentName: 'WhatQuestionIntent',
+      hasQuerySlot: true,
+    });
+    expect(httpLogs[4]).toMatchObject({
+      locale: 'en-IN',
+      intentName: 'WhyQuestionIntent',
+      hasQuerySlot: true,
+    });
+    expect(httpLogs[5]).toMatchObject({
+      locale: 'en-IN',
+      intentName: 'HowQuestionIntent',
+      hasQuerySlot: true,
+    });
+    expect(httpLogs[6]).toMatchObject({
+      locale: 'en-US',
+      intentName: 'ExplainTopicIntent',
+      hasQuerySlot: true,
+    });
+    expect(JSON.stringify(httpLogs)).not.toContain('photosynthesis');
+    expect(JSON.stringify(httpLogs)).not.toContain('the telephone');
+    expect(JSON.stringify(httpLogs)).not.toContain('machine learning');
   });
 });

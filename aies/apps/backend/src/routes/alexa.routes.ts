@@ -64,8 +64,23 @@ export function createAlexaRouter(options: AlexaRouteOptions): Router {
 
     const requestId = parsed.request?.requestId;
     const requestType = parsed.request?.type;
-    const intentName =
-      (parsed.request as { intent?: { name?: string } } | undefined)?.intent?.name ?? requestType;
+    const intentObj = (
+      parsed.request as
+        | {
+            locale?: string;
+            intent?: { name?: string; slots?: Record<string, { value?: string }> };
+          }
+        | undefined
+    );
+    const locale = intentObj?.locale ?? 'unknown';
+    const intentName = intentObj?.intent?.name ?? requestType;
+    const slotsMap = intentObj?.intent?.slots ?? {};
+    const slotNames = Object.keys(slotsMap);
+    const primaryQuerySlot =
+      slotsMap.query?.value?.trim() ??
+      slotsMap.subject?.value?.trim() ??
+      slotsMap.topic?.value?.trim() ??
+      '';
     const appId =
       parsed.context?.System?.application?.applicationId ??
       parsed.session?.application?.applicationId;
@@ -91,8 +106,12 @@ export function createAlexaRouter(options: AlexaRouteOptions): Router {
           event: 'alexa_http_request',
           alexaRequestId: requestId,
           skillId: appId ?? 'unset',
+          locale,
           requestType,
           intentName,
+          slotNames,
+          hasQuerySlot: primaryQuerySlot.length > 0,
+          querySlotLength: primaryQuerySlot.length,
           httpStatus: res.statusCode,
           totalLatencyMs: Math.max(1, Math.round(performance.now() - requestStartMs)),
         },

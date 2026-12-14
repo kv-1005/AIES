@@ -15,6 +15,11 @@ interface ParsedInteractionModel {
       invocationName: string;
       intents: Array<{ name: string; samples?: string[]; slots?: Array<{ name: string; type: string }> }>;
       types?: Array<{ name: string; values?: Array<{ name: { value: string } }> }>;
+      modelConfiguration?: {
+        fallbackIntentSensitivity?: {
+          level?: 'LOW' | 'MEDIUM' | 'HIGH';
+        };
+      };
     };
   };
 }
@@ -79,32 +84,96 @@ describe('Alexa Custom Skill interaction models & constants', () => {
   );
 
   it.each(['en-IN.json', 'en-US.json'])(
-    'supports natural questions without requiring "ask" prefix and conversational ContinueIntent in %s',
+    'defines dedicated conflict-free question intents, clean SearchQuery carriers, and LOW fallback sensitivity in %s',
     async (filename) => {
       const raw = await fs.readFile(path.join(modelsDir, filename), 'utf8');
       const parsed = JSON.parse(raw) as ParsedInteractionModel;
       const lm = parsed.interactionModel.languageModel;
 
-      const generalSamples = lm.intents.find((i) => i.name === AIES_INTENTS.GENERAL_QUERY)?.samples ?? [];
-      // Covers general knowledge, science, tech, reasoning, coding, explanations, and follow-ups
-      for (const required of [
-        'who {query}',
-        'what {query}',
-        'when {query}',
-        'where {query}',
-        'why {query}',
-        'how {query}',
-        'explain {query}',
-        'compare {query}',
-        'solve {query}',
-        'debug {query}',
-        'write {query}',
-        'what about {query}',
-      ]) {
-        expect(generalSamples).toContain(required);
+      expect(lm.invocationName).toBe('tara');
+      expect(lm.modelConfiguration?.fallbackIntentSensitivity?.level).toBe('LOW');
+
+      const intentByName = new Map(lm.intents.map((i) => [i.name, i]));
+
+      const requiredQuestionIntents: Array<{ name: string; slotName: string; requiredSamples: string[] }> = [
+        {
+          name: AIES_INTENTS.WHO_QUESTION,
+          slotName: 'subject',
+          requiredSamples: ['who discovered {subject}', 'who invented {subject}', 'who created {subject}', 'who is {subject}'],
+        },
+        {
+          name: AIES_INTENTS.WHAT_QUESTION,
+          slotName: 'topic',
+          requiredSamples: ['what is {topic}', 'what are {topic}', 'what does {topic}'],
+        },
+        {
+          name: AIES_INTENTS.WHY_QUESTION,
+          slotName: 'topic',
+          requiredSamples: ['why is {topic}', 'why does {topic}', 'why do {topic}'],
+        },
+        {
+          name: AIES_INTENTS.HOW_QUESTION,
+          slotName: 'topic',
+          requiredSamples: ['how does {topic}', 'how do {topic}', 'how to {topic}'],
+        },
+        {
+          name: AIES_INTENTS.EXPLAIN_TOPIC,
+          slotName: 'topic',
+          requiredSamples: ['explain {topic}', 'describe {topic}', 'define {topic}', 'tell me about {topic}'],
+        },
+        {
+          name: AIES_INTENTS.GENERAL_QUERY,
+          slotName: 'query',
+          requiredSamples: ['ask {query}', 'search for {query}', 'solve {query}', 'debug {query}', 'what about {query}'],
+        },
+      ];
+
+      const weakStopwordCarriers = new Set([
+        'who',
+        'what',
+        'when',
+        'where',
+        'which',
+        'why',
+        'how',
+        'is',
+        'are',
+        'do',
+        'did',
+        'does',
+        'can',
+        'should',
+        'and',
+        'also',
+        'about',
+        'check',
+        'tell me',
+      ]);
+
+      const carrierOwners = new Map<string, string>();
+      for (const spec of requiredQuestionIntents) {
+        const intent = intentByName.get(spec.name);
+        expect(intent, `${filename} missing ${spec.name}`).toBeDefined();
+        expect(intent?.slots).toEqual([{ name: spec.slotName, type: 'AMAZON.SearchQuery' }]);
+        const samples = intent?.samples ?? [];
+        for (const req of spec.requiredSamples) {
+          expect(samples, `${filename} ${spec.name} missing "${req}"`).toContain(req);
+        }
+        const slotToken = `{${spec.slotName}}`;
+        for (const sample of samples) {
+          expect(sample).toContain(slotToken);
+          expect(sample.trim()).not.toBe(slotToken);
+          expect(sample).not.toMatch(/[?!.,;:]/);
+          expect(sample.match(/\{[^}]+\}/g)?.length).toBe(1);
+          const carrier = sample.toLowerCase().replace(slotToken, '').replace(/\s+/g, ' ').trim();
+          expect(weakStopwordCarriers.has(carrier), `weak carrier "${carrier}" in ${spec.name}`).toBe(false);
+          const existingOwner = carrierOwners.get(carrier);
+          expect(existingOwner === undefined || existingOwner === spec.name, `carrier collision "${carrier}"`).toBe(true);
+          carrierOwners.set(carrier, spec.name);
+        }
       }
 
-      const continueSamples = lm.intents.find((i) => i.name === AIES_INTENTS.CONTINUE)?.samples ?? [];
+      const continueSamples = intentByName.get(AIES_INTENTS.CONTINUE)?.samples ?? [];
       for (const required of ['continue', 'tell me more', 'go on', 'more details', 'elaborate']) {
         expect(continueSamples).toContain(required);
       }
@@ -250,5 +319,140 @@ describe('Alexa Custom Skill interaction models & constants', () => {
         message: 'Please elaborate further on your previous answer.',
       }),
     );
+  });
+
+  it('handles all dedicated question intents across all 7 natural voice prompts cleanly', async () => {
+    const receivedMessages: string[] = [];
+    const bridge: AlexaBackendBridge = {
+      resolveLinkedUser: vi.fn().mockResolvedValue({
+        userId: 'user-1',
+        role: 'user',
+        scopes: ['alexa:voice'],
+      }),
+      handleConversationTurn: vi.fn(async (params) => {
+        receivedMessages.push(params.message);
+        return {
+          sessionId: params.existingAiesSessionId ?? 'aies-sess-who-1',
+          messageId: `msg-${receivedMessages.length}`,
+          reply: `Answer for ${params.message}`,
+          spokenText: `Answer for ${params.message}`,
+          ssml: `<speak>Answer for ${params.message}</speak>`,
+          ssmlValid: true,
+          intent: 'KNOWLEDGE_QUERY',
+          responseMode: 'NORMAL',
+          language: 'en-IN',
+          languageCompatibility: {
+            language: 'en-IN',
+            alexaLocale: 'en-IN',
+            nativeAsrSupported: true,
+            nativeTtsSupported: true,
+          },
+          modelId: 'gemini-3.5-flash-lite',
+          status: 'success',
+          fallbackUsed: false,
+          isContinuation: false,
+          hasMoreChunks: false,
+          remainingChunks: 0,
+          idempotentReplay: false,
+          turnCount: receivedMessages.length,
+          durationMs: 90,
+          usage: { inputTokens: 20, outputTokens: 15, totalTokens: 35, estimatedCostUsd: 0.0001, usageEstimated: false },
+        };
+      }),
+      terminateSession: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const skill = createAiesAlexaSkill({ bridge, enableProgressiveResponses: false });
+
+    const cases: Array<{ intentName: string; slotName: string; slotValue: string; locale: string; expected: string }> = [
+      {
+        intentName: AIES_INTENTS.WHO_QUESTION,
+        slotName: 'subject',
+        slotValue: 'gravity',
+        locale: 'en-IN',
+        expected: 'Who invented, discovered, created, or is gravity?',
+      },
+      {
+        intentName: AIES_INTENTS.WHO_QUESTION,
+        slotName: 'subject',
+        slotValue: 'the telephone',
+        locale: 'en-IN',
+        expected: 'Who invented, discovered, created, or is the telephone?',
+      },
+      {
+        intentName: AIES_INTENTS.WHO_QUESTION,
+        slotName: 'subject',
+        slotValue: 'the internet',
+        locale: 'en-US',
+        expected: 'Who invented, discovered, created, or is the internet?',
+      },
+      {
+        intentName: AIES_INTENTS.WHAT_QUESTION,
+        slotName: 'topic',
+        slotValue: 'photosynthesis',
+        locale: 'en-IN',
+        expected: 'What is photosynthesis?',
+      },
+      {
+        intentName: AIES_INTENTS.WHY_QUESTION,
+        slotName: 'topic',
+        slotValue: 'the sky blue',
+        locale: 'en-IN',
+        expected: 'Explain why the sky blue.',
+      },
+      {
+        intentName: AIES_INTENTS.HOW_QUESTION,
+        slotName: 'topic',
+        slotValue: 'machine learning work',
+        locale: 'en-IN',
+        expected: 'Explain how machine learning work.',
+      },
+      {
+        intentName: AIES_INTENTS.EXPLAIN_TOPIC,
+        slotName: 'topic',
+        slotValue: 'artificial intelligence',
+        locale: 'en-US',
+        expected: 'Explain artificial intelligence.',
+      },
+    ];
+
+    let sessionAttrs: Record<string, unknown> = {};
+    for (const [idx, c] of cases.entries()) {
+      const env = {
+        version: '1.0',
+        session: {
+          new: idx === 0,
+          sessionId: 'amzn1.echo-api.session.who-reg',
+          application: { applicationId: 'amzn1.ask.skill.test' },
+          attributes: sessionAttrs,
+          user: { userId: 'amzn1.ask.account.1', accessToken: 'valid-token' },
+        },
+        context: {
+          System: {
+            application: { applicationId: 'amzn1.ask.skill.test' },
+            user: { userId: 'amzn1.ask.account.1', accessToken: 'valid-token' },
+          },
+        },
+        request: {
+          type: 'IntentRequest',
+          requestId: `req-who-${idx}`,
+          timestamp: new Date().toISOString(),
+          locale: c.locale,
+          intent: {
+            name: c.intentName,
+            confirmationStatus: 'NONE',
+            slots: {
+              [c.slotName]: { name: c.slotName, value: c.slotValue, confirmationStatus: 'NONE' },
+            },
+          },
+        },
+      } as unknown as RequestEnvelope;
+
+      const res = await skill.invoke(env);
+      expect(res.response.shouldEndSession).toBe(false);
+      expect(res.sessionAttributes?.aiesSessionId).toBe('aies-sess-who-1');
+      sessionAttrs = res.sessionAttributes ?? {};
+      expect(receivedMessages[idx]).toBe(c.expected);
+    }
   });
 });
