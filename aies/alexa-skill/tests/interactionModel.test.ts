@@ -90,7 +90,7 @@ describe('Alexa Custom Skill interaction models & constants', () => {
       const parsed = JSON.parse(raw) as ParsedInteractionModel;
       const lm = parsed.interactionModel.languageModel;
 
-      expect(lm.invocationName).toBe('tara');
+      expect(lm.invocationName).toBe('tara ai');
       expect(lm.modelConfiguration?.fallbackIntentSensitivity?.level).toBe('LOW');
 
       const intentByName = new Map(lm.intents.map((i) => [i.name, i]));
